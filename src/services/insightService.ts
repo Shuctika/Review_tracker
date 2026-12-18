@@ -105,6 +105,42 @@ export interface InsightRecord {
   employee_seen_at: string | null;
 }
 
+const INSIGHTS_CACHE_TTL_MS = 60_000;
+
+type InsightsCacheEntry = {
+  data?: DashboardInsights;
+  promise?: Promise<DashboardInsights>;
+  timestamp: number;
+};
+
+const dashboardInsightsCache = new Map<string, InsightsCacheEntry>();
+
+export const invalidateInsightsCache = () => {
+  dashboardInsightsCache.clear();
+};
+
+async function extractFunctionError(
+  error: { message: string; context?: unknown },
+  fallback: string,
+): Promise<string> {
+  if (error.context instanceof Response) {
+    try {
+      const text = await error.context.clone().text();
+      if (text) {
+        const parsed = JSON.parse(text) as { error?: unknown };
+        if (typeof parsed.error === "string" && parsed.error.trim()) {
+          return parsed.error;
+        }
+        return text;
+      }
+    } catch {
+      // Fall back to default error message below.
+    }
+  }
+
+  return error.message || fallback;
+}
+
 export async function generateInsight(
   employeeId: string,
   month: string,
@@ -125,12 +161,19 @@ export async function generateInsight(
   );
 
   if (error) {
-    throw new Error(error.message);
+    throw new Error(
+      await extractFunctionError(
+        error,
+        "Unable to generate the employee insight.",
+      ),
+    );
   }
 
   if (!data?.insight) {
     throw new Error("No insight was returned by the server.");
   }
+
+  invalidateInsightsCache();
 
   return data;
 }
@@ -157,12 +200,16 @@ export async function generateTeamReport(
   );
 
   if (error) {
-    throw new Error(error.message);
+    throw new Error(
+      await extractFunctionError(error, "Unable to generate the team report."),
+    );
   }
 
   if (!data?.report) {
     throw new Error("No team report was returned.");
   }
+
+  invalidateInsightsCache();
 
   return data;
 }
@@ -188,31 +235,47 @@ export async function getDashboardInsights(
   period: ReportPeriod,
   start: string,
 ): Promise<DashboardInsights> {
-  console.log("Dashboard insights request:", { period, start });
+  const cacheKey = `${period}:${start}`;
+  const existing = dashboardInsightsCache.get(cacheKey);
+  const now = Date.now();
 
-  const { data, error } = await supabase.functions.invoke(
-    "get-dashboard-insights",
-    {
-      body: { period, start },
-    },
-  );
+  if (existing?.data && now - existing.timestamp < INSIGHTS_CACHE_TTL_MS) {
+    return existing.data;
+  }
 
-  if (error) {
-    console.error("Dashboard insights error:", error);
+  if (existing?.promise) {
+    return existing.promise;
+  }
 
-    if (error.context instanceof Response) {
-      console.error("Server response:", await error.context.clone().text());
+  const request = (async (): Promise<DashboardInsights> => {
+    const { data, error } = await supabase.functions.invoke(
+      "get-dashboard-insights",
+      {
+        body: { period, start },
+      },
+    );
+
+    if (error) {
+      dashboardInsightsCache.delete(cacheKey);
+      throw new Error(
+        await extractFunctionError(error, "Unable to load dashboard insights."),
+      );
     }
 
-    throw new Error(error.message);
-  }
+    if (!data) {
+      dashboardInsightsCache.delete(cacheKey);
+      throw new Error("Unable to load dashboard insights.");
+    }
 
-  console.log("Dashboard insights data:", data);
+    const result = data as DashboardInsights;
+    dashboardInsightsCache.set(cacheKey, {
+      data: result,
+      timestamp: Date.now(),
+    });
+    return result;
+  })();
 
-  if (!data) {
-    throw new Error("Unable to load dashboard insights.");
-  }
-
-  return data as DashboardInsights;
+  dashboardInsightsCache.set(cacheKey, { promise: request, timestamp: now });
+  return request;
 }
 

@@ -1,6 +1,4 @@
 
-import type { Employee } from "./types";
-
 export const validateUser = (
   email: string,
   password: string
@@ -14,5 +12,3 @@ export const validateUser = (
 
   return credentials[email.trim().toLowerCase()] === password;
 };
-
-export const getUserRole = (employee: Employee) => employee.role;

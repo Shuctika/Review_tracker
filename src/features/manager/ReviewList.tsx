@@ -35,7 +35,9 @@ import {
   type DashboardEmployeeInsight,
 } from "../../services/insightService";
 
-import ReviewFilters from "../../components/ReviewFilters";
+import ReviewFilters, {
+  type SortOrder,
+} from "../../components/ReviewFilters";
 import ReviewPagination from "../../components/ReviewPagination";
 import ReviewForm from "./ReviewForm";
 
@@ -58,6 +60,9 @@ const PAGE_SIZE = 8;
 
 const getInsightKey = (employeeId: string, month: string) =>
   `${employeeId}:${month.slice(0, 7)}`;
+
+const getAverageRating = (review: ReviewRecord) =>
+  (review.output_quality + review.attendance + review.teamwork) / 3;
 
 const ReviewList = ({
   employees,
@@ -84,6 +89,7 @@ const ReviewList = ({
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] =
     useState<StatusFilter>("all");
+  const [sortOrder, setSortOrder] = useState<SortOrder>("name_asc");
 
   const [page, setPage] = useState(1);
 
@@ -100,7 +106,7 @@ const ReviewList = ({
 
   useEffect(() => {
     setPage(1);
-  }, [search, statusFilter, selectedYear, selectedMonth]);
+  }, [search, statusFilter, sortOrder, selectedYear, selectedMonth]);
 
   // Load reviews and existing AI insights.
 
@@ -206,37 +212,62 @@ const ReviewList = ({
     return map;
   }, [reviews]);
 
-  // Search and status filtering.
+  // Search, status filtering, and sorting.
 
   const filteredEmployees = useMemo(() => {
     const query = search.trim().toLowerCase();
 
-    return employees.filter((employee) => {
-      const reviewed = latestReviewsByEmployee.has(employee.id);
+    return employees
+      .filter((employee) => {
+        const reviewed = latestReviewsByEmployee.has(employee.id);
 
-      const matchesSearch =
-        !query ||
-        employee.full_name.toLowerCase().includes(query) ||
-        employee.email.toLowerCase().includes(query);
+        const matchesSearch =
+          !query ||
+          employee.full_name.toLowerCase().includes(query) ||
+          employee.email.toLowerCase().includes(query);
 
-      const matchesStatus =
-        statusFilter === "all" ||
-        (statusFilter === "reviewed" && reviewed) ||
-        (statusFilter === "pending" && !reviewed);
+        const matchesStatus =
+          statusFilter === "all" ||
+          (statusFilter === "reviewed" && reviewed) ||
+          (statusFilter === "pending" && !reviewed);
 
-      return matchesSearch && matchesStatus;
-    });
+        return matchesSearch && matchesStatus;
+      })
+      .sort((a, b) => {
+        if (sortOrder === "rating_asc" || sortOrder === "rating_desc") {
+          const reviewA = latestReviewsByEmployee.get(a.id);
+          const reviewB = latestReviewsByEmployee.get(b.id);
+
+          if (!reviewA && !reviewB) {
+            return a.full_name.localeCompare(b.full_name, undefined, {
+              sensitivity: "base",
+            });
+          }
+
+          if (!reviewA) return 1;
+          if (!reviewB) return -1;
+
+          const ratingDiff =
+            getAverageRating(reviewA) - getAverageRating(reviewB);
+
+          if (ratingDiff !== 0) {
+            return sortOrder === "rating_asc" ? ratingDiff : -ratingDiff;
+          }
+        }
+
+        const nameDiff = a.full_name.localeCompare(b.full_name, undefined, {
+          sensitivity: "base",
+        });
+
+        return sortOrder === "name_desc" ? -nameDiff : nameDiff;
+      });
   }, [
     employees,
     latestReviewsByEmployee,
     search,
     statusFilter,
+    sortOrder,
   ]);
-
-  const totalPages = Math.max(
-    1,
-    Math.ceil(filteredEmployees.length / PAGE_SIZE),
-  );
 
   const paginatedEmployees = filteredEmployees.slice(
     (page - 1) * PAGE_SIZE,
@@ -286,22 +317,17 @@ const ReviewList = ({
     });
 
   const selectedAverage = selectedReview
-    ? (
-        (selectedReview.output_quality +
-          selectedReview.attendance +
-          selectedReview.teamwork) /
-        3
-      ).toFixed(1)
+    ? getAverageRating(selectedReview).toFixed(1)
     : "0.0";
 
   const selectedInsight =
     selectedEmployee && selectedReview
       ? insights[
-          getInsightKey(
-            selectedEmployee.id,
-            selectedReview.review_month,
-          )
-        ]
+      getInsightKey(
+        selectedEmployee.id,
+        selectedReview.review_month,
+      )
+      ]
       : undefined;
 
   const showingFrom =
@@ -372,6 +398,8 @@ const ReviewList = ({
           selectedMonth={selectedMonth}
           onYearChange={onYearChange}
           onMonthChange={onMonthChange}
+          sortOrder={sortOrder}
+          onSortOrderChange={setSortOrder}
         />
 
         <Box
@@ -486,7 +514,7 @@ const ReviewList = ({
                 display: "grid",
                 gridTemplateColumns: {
                   xs: "minmax(0, 1fr) auto",
-                  sm: "minmax(0, 1fr) 110px 90px",
+                  sm: "minmax(0, 1fr) 160px 105px 80px",
                 },
                 gap: 1,
                 alignItems: "center",
@@ -499,7 +527,7 @@ const ReviewList = ({
             >
               <Typography
                 sx={{
-                  fontSize: 10.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   color: "text.secondary",
                 }}
@@ -510,7 +538,18 @@ const ReviewList = ({
               <Typography
                 sx={{
                   display: { xs: "none", sm: "block" },
-                  fontSize: 10.5,
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  color: "text.secondary",
+                }}
+              >
+                RATING
+              </Typography>
+
+              <Typography
+                sx={{
+                  display: { xs: "none", sm: "block" },
+                  fontSize: 11.5,
                   fontWeight: 700,
                   color: "text.secondary",
                 }}
@@ -520,7 +559,7 @@ const ReviewList = ({
 
               <Typography
                 sx={{
-                  fontSize: 10.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   color: "text.secondary",
                   textAlign: "center",
@@ -536,6 +575,7 @@ const ReviewList = ({
               {paginatedEmployees.map((employee) => {
                 const review = latestReviewsByEmployee.get(employee.id);
                 const reviewed = Boolean(review);
+                const averageRating = review ? getAverageRating(review) : null;
 
                 return (
                   <Box
@@ -555,7 +595,7 @@ const ReviewList = ({
                         display: "grid",
                         gridTemplateColumns: {
                           xs: "minmax(0, 1fr) auto",
-                          sm: "minmax(0, 1fr) 110px 90px",
+                          sm: "minmax(0, 1fr) 160px 105px 80px",
                         },
                         gap: 1,
                         alignItems: "center",
@@ -578,7 +618,7 @@ const ReviewList = ({
                           sx={{
                             width: 32,
                             height: 32,
-                            fontSize: 12,
+                            fontSize: 13,
                             fontWeight: 700,
                             bgcolor: "#EAF0FF",
                             color: "#356AE6",
@@ -588,17 +628,80 @@ const ReviewList = ({
                         </Avatar>
 
                         <Box sx={{ minWidth: 0 }}>
-                          <Typography noWrap sx={{ fontSize: 12, fontWeight: 650 }}>
+                          <Typography noWrap sx={{ fontSize: 13, fontWeight: 650 }}>
                             {employee.full_name}
                           </Typography>
 
                           <Typography
                             noWrap
-                            sx={{ fontSize: 10.5, color: "text.secondary" }}
+                            sx={{ fontSize: 11.5, color: "text.secondary" }}
                           >
                             {employee.email}
                           </Typography>
+
+                          {averageRating !== null && (
+                            <Box
+                              sx={{
+                                display: { xs: "flex", sm: "none" },
+                                alignItems: "center",
+                                gap: 0.5,
+                                mt: 0.25,
+                              }}
+                            >
+                              <Rating
+                                value={averageRating}
+                                precision={0.1}
+                                readOnly
+                                size="small"
+                                sx={{ fontSize: 14 }}
+                              />
+                              <Typography
+                                sx={{
+                                  fontSize: 11.5,
+                                  fontWeight: 650,
+                                  color: "text.secondary",
+                                }}
+                              >
+                                {averageRating.toFixed(1)}/5
+                              </Typography>
+                            </Box>
+                          )}
                         </Box>
+                      </Box>
+
+                      <Box
+                        sx={{
+                          display: { xs: "none", sm: "flex" },
+                          alignItems: "center",
+                          gap: 0.75,
+                        }}
+                      >
+                        {averageRating !== null ? (
+                          <>
+                            <Rating
+                              value={averageRating}
+                              precision={0.1}
+                              readOnly
+                              size="small"
+                              sx={{ fontSize: 16 }}
+                            />
+                            <Typography
+                              sx={{
+                                fontSize: 12.5,
+                                fontWeight: 650,
+                                color: "text.primary",
+                              }}
+                            >
+                              {averageRating.toFixed(1)}/5
+                            </Typography>
+                          </>
+                        ) : (
+                          <Typography
+                            sx={{ fontSize: 12.5, color: "text.secondary" }}
+                          >
+                            —
+                          </Typography>
+                        )}
                       </Box>
 
                       <Box sx={{ display: { xs: "none", sm: "block" } }}>
@@ -607,7 +710,7 @@ const ReviewList = ({
                           label={reviewed ? "Reviewed" : "Pending"}
                           color={reviewed ? "success" : "warning"}
                           variant="outlined"
-                          sx={{ height: 23, fontSize: 10 }}
+                          sx={{ height: 23, fontSize: 11 }}
                         />
                       </Box>
 

@@ -1,5 +1,4 @@
-
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import {
@@ -50,13 +49,15 @@ import { logout } from "../auth/authUtils";
 
 import {
   getManagerDashboardData,
-  getMonthlyPerformanceTrends,
   getManagerDashboardInsights,
 } from "./managerService";
 
 import { getAvailableReviewYears } from "../../services/reviewService";
 
-import type { DashboardInsights } from "../../services/insightService";
+import {
+  invalidateInsightsCache,
+  type DashboardInsights,
+} from "../../services/insightService";
 
 import ReviewList from "./ReviewList";
 import AIInsights from "./AIInsights";
@@ -143,7 +144,7 @@ const ManagerDashboard = () => {
   > | null>(null);
 
   const [monthlyTrends, setMonthlyTrends] = useState<
-    Awaited<ReturnType<typeof getMonthlyPerformanceTrends>>
+    Awaited<ReturnType<typeof getManagerDashboardData>>["monthlyTrends"]
   >([]);
 
   const [dashboardInsights, setDashboardInsights] =
@@ -180,14 +181,13 @@ const ManagerDashboard = () => {
         month: selectedMonth,
       };
 
-      const [dashboardData, trendData, years] = await Promise.all([
+      const [dashboardData, years] = await Promise.all([
         getManagerDashboardData(period),
-        getMonthlyPerformanceTrends(period),
         getAvailableReviewYears(),
       ]);
 
       setDashboard(dashboardData);
-      setMonthlyTrends(trendData);
+      setMonthlyTrends(dashboardData.monthlyTrends);
 
       const currentYear = String(new Date().getFullYear());
 
@@ -256,20 +256,16 @@ const ManagerDashboard = () => {
     return () => {
       isActive = false;
     };
-  }, [
-    user?.id,
-    selectedYear,
-    selectedMonth,
-    insightsRefreshKey,
-  ]);
+  }, [user?.id, selectedYear, selectedMonth, insightsRefreshKey]);
 
   // --------------------------------------------------
   // Review actions
   // --------------------------------------------------
 
-  const handleLogout = () => logout(navigate);
+  const handleLogout = () => logout();
 
   const handleReviewSuccess = () => {
+    invalidateInsightsCache();
     setRefreshKey((previous) => previous + 1);
     setInsightsRefreshKey((previous) => previous + 1);
     setNotificationOpen(true);
@@ -294,127 +290,12 @@ const ManagerDashboard = () => {
   const completedReviews = dashboard?.completedReviews ?? 0;
   const pendingReviews = dashboard?.pendingReviews ?? 0;
 
-  const employeeInsights =
-    dashboardInsights?.employee_insights ?? [];
+  const employeeInsights = dashboardInsights?.employee_insights ?? [];
 
   const teamReport = dashboardInsights?.team_report?.report;
 
   const topPerformers = teamReport?.top_performers ?? [];
   const employeesNeedingSupport = teamReport?.needs_support ?? [];
-
-  const needsAttentionCount = employeeInsights.filter(
-    (item) => item.status === "needs_attention",
-  ).length;
-
-  const completionRate = totalEmployees
-    ? Math.round((completedReviews / totalEmployees) * 100)
-    : 0;
-
-  // Biggest improvements and declines.
-
-  const biggestMovers = useMemo(() => {
-    const withChanges = employeeInsights.filter(
-      (item) => item.facts.change !== null,
-    );
-
-    const improvements = withChanges
-      .filter((item) => (item.facts.change ?? 0) > 0)
-      .sort(
-        (a, b) =>
-          (b.facts.change ?? 0) - (a.facts.change ?? 0),
-      )
-      .slice(0, 2);
-
-    const declines = withChanges
-      .filter((item) => (item.facts.change ?? 0) < 0)
-      .sort(
-        (a, b) =>
-          (a.facts.change ?? 0) - (b.facts.change ?? 0),
-      )
-      .slice(0, 2);
-
-    return [...improvements, ...declines];
-  }, [employeeInsights]);
-
-  // Calculate dimension averages using each employee's latest
-  // history entry and compare with their previous history entry.
-
-  const dimensionSummary = useMemo(() => {
-    const dimensions = [
-      {
-        key: "output_quality",
-        label: "Output quality",
-        color: COLORS.blue,
-      },
-      {
-        key: "teamwork",
-        label: "Teamwork",
-        color: COLORS.purple,
-      },
-      {
-        key: "attendance",
-        label: "Attendance",
-        color: COLORS.teal,
-      },
-    ] as const;
-
-    return dimensions.map((dimension) => {
-      const currentScores: number[] = [];
-      const previousScores: number[] = [];
-
-      employeeInsights.forEach((employee) => {
-        const history = [...employee.facts.history].sort(
-          (a, b) => a.month.localeCompare(b.month),
-        );
-
-        const currentIndex = history.findIndex(
-          (entry) => entry.month === employee.insight_month,
-        );
-
-        const latestIndex =
-          currentIndex >= 0 ? currentIndex : history.length - 1;
-
-        if (latestIndex < 0) return;
-
-        const current = history[latestIndex];
-        const previous = history[latestIndex - 1];
-
-        currentScores.push(current[dimension.key]);
-
-        if (previous) {
-          previousScores.push(previous[dimension.key]);
-        }
-      });
-
-      const average = currentScores.length
-        ? currentScores.reduce((sum, score) => sum + score, 0) /
-          currentScores.length
-        : 0;
-
-      const previousAverage = previousScores.length
-        ? previousScores.reduce((sum, score) => sum + score, 0) /
-          previousScores.length
-        : null;
-
-      return {
-        ...dimension,
-        average: Number(average.toFixed(1)),
-        change:
-          previousAverage === null
-            ? null
-            : Number((average - previousAverage).toFixed(1)),
-        hasData: currentScores.length > 0,
-      };
-    });
-  }, [employeeInsights]);
-
-  const weakestDimension = useMemo(
-    () =>
-      [...dimensionSummary]
-        .filter((item) => item.hasData)
-        .sort((a, b) => a.average - b.average)[0],
-    [dimensionSummary],
-  );
 
   const statistics = [
     {
@@ -440,14 +321,6 @@ const ManagerDashboard = () => {
       color: COLORS.pending,
       background: "#FBF4E8",
       icon: <RateReviewOutlinedIcon />,
-    },
-    {
-      label: "Needs attention",
-      value: needsAttentionCount,
-      description: "Flagged by trends",
-      color: COLORS.danger,
-      background: "#FCEEEE",
-      icon: <AutoAwesomeOutlinedIcon />,
     },
   ];
 
@@ -524,7 +397,7 @@ const ManagerDashboard = () => {
   const renderStatistics = () => (
     <Grid container spacing={1.75}>
       {statistics.map((stat) => (
-        <Grid key={stat.label} size={{ xs: 12, sm: 6, lg: 3 }}>
+        <Grid key={stat.label} size={{ xs: 12, sm: 6, lg: 4 }}>
           <Card elevation={0} sx={cardSx}>
             <CardContent sx={{ p: 2.25, "&:last-child": { pb: 2.25 } }}>
               <Box
@@ -606,7 +479,9 @@ const ManagerDashboard = () => {
               gap: 1.25,
             }}
           >
-            <Typography sx={{ fontSize: 18, fontWeight: 750, color: COLORS.text }}>
+            <Typography
+              sx={{ fontSize: 18, fontWeight: 750, color: COLORS.text }}
+            >
               AI highlights
             </Typography>
 
@@ -665,13 +540,19 @@ const ManagerDashboard = () => {
             sx={{
               p: 2,
               borderRadius: 2,
-              backgroundColor: "#F8F7FC",
-              border: "1px solid #E4DFF3",
+              backgroundColor: pendingReviews > 0 ? "#FFFBF2" : "#F8F7FC",
+              border: `1px solid ${pendingReviews > 0 ? "#F1DFB6" : "#E4DFF3"}`,
             }}
           >
-            <Typography sx={{ fontSize: 12.5, color: COLORS.muted }}>
-              No saved AI report is available for this period. Generate a
-              team report from Team Insights to see the highlights here.
+            <Typography
+              sx={{
+                fontSize: 12.5,
+                color: pendingReviews > 0 ? "#8A6116" : COLORS.muted,
+              }}
+            >
+              {pendingReviews > 0
+                ? `Cannot show AI highlights for ${periodLabel} yet because ${pendingReviews} employee${pendingReviews === 1 ? "" : "s"} still ${pendingReviews === 1 ? "has a pending review" : "have pending reviews"}.`
+                : "No saved AI report is available for this period. Generate a team report from Team Insights to see the highlights here."}
             </Typography>
           </Box>
         ) : (
@@ -680,19 +561,23 @@ const ManagerDashboard = () => {
               sx={{
                 p: 2,
                 borderRadius: 2,
-                backgroundColor: "#F8F7FC",
-                border: "1px solid #E4DFF3",
+                backgroundColor:
+                  !teamReport && pendingReviews > 0 ? "#FFFBF2" : "#F8F7FC",
+                border: `1px solid ${!teamReport && pendingReviews > 0 ? "#F1DFB6" : "#E4DFF3"}`,
               }}
             >
               <Typography
                 sx={{
                   fontSize: 13.5,
                   lineHeight: 1.8,
-                  color: COLORS.text,
+                  color:
+                    !teamReport && pendingReviews > 0 ? "#8A6116" : COLORS.text,
                 }}
               >
                 {teamReport?.team_summary ??
-                  "A team summary is not available for this period yet."}
+                  (pendingReviews > 0
+                    ? `Cannot show the team AI summary for ${periodLabel} yet because ${pendingReviews} employee${pendingReviews === 1 ? "" : "s"} still ${pendingReviews === 1 ? "has a pending review" : "have pending reviews"}.`
+                    : "A team summary is not available for this period yet.")}
               </Typography>
             </Box>
 
@@ -720,19 +605,19 @@ const ManagerDashboard = () => {
                       ↑
                     </Typography>
 
-                    <Typography sx={sectionTitleSx}>
-                      Top performers
-                    </Typography>
+                    <Typography sx={sectionTitleSx}>Top performers</Typography>
                   </Box>
 
                   <Divider sx={{ mb: 0.5 }} />
 
                   {topPerformers.length === 0 ? (
                     <Typography sx={{ py: 1.5, ...subtitleSx }}>
-                      No top performer data available.
+                      {!teamReport && pendingReviews > 0
+                        ? "Pending reviews must be completed before top performers can be shown."
+                        : "No top performer data available."}
                     </Typography>
                   ) : (
-                    topPerformers.slice(0, 3).map((person, index) => (
+                    topPerformers.slice(0, 5).map((person, index) => (
                       <Box
                         key={person.employee_id}
                         sx={{
@@ -752,9 +637,7 @@ const ManagerDashboard = () => {
                             minWidth: 0,
                           }}
                         >
-                          <Typography
-                            sx={{ color: COLORS.blue, fontSize: 14 }}
-                          >
+                          <Typography sx={{ color: COLORS.blue, fontSize: 14 }}>
                             {index + 1}
                           </Typography>
 
@@ -787,10 +670,10 @@ const ManagerDashboard = () => {
                     ))
                   )}
 
-                  {topPerformers.length > 3 && (
+                  {employeesNeedingSupport.length > 5 && (
                     <Typography sx={{ mt: 1, ...subtitleSx }}>
-                      Plus {topPerformers.length - 3} more, each with an AI
-                      reason
+                      Showing top 5 of {employeesNeedingSupport.length}{" "}
+                      employees
                     </Typography>
                   )}
                 </Box>
@@ -819,87 +702,81 @@ const ManagerDashboard = () => {
                       !
                     </Typography>
 
-                    <Typography sx={sectionTitleSx}>
-                      Needs support
-                    </Typography>
+                    <Typography sx={sectionTitleSx}>Needs support</Typography>
                   </Box>
 
                   <Divider sx={{ mb: 0.5 }} />
 
                   {employeesNeedingSupport.length === 0 ? (
                     <Typography sx={{ py: 1.5, ...subtitleSx }}>
-                      No employees currently flagged for additional support.
+                      {!teamReport && pendingReviews > 0
+                        ? "Pending reviews must be completed before support highlights can be shown."
+                        : "No employees currently flagged for additional support."}
                     </Typography>
                   ) : (
-                    employeesNeedingSupport
-                      .slice(0, 3)
-                      .map((person, index) => (
+                    employeesNeedingSupport.slice(0, 5).map((person, index) => (
+                      <Box
+                        key={person.employee_id}
+                        sx={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 1,
+                          py: 0.85,
+                          borderBottom: `1px solid ${COLORS.border}`,
+                        }}
+                      >
                         <Box
-                          key={person.employee_id}
                           sx={{
                             display: "flex",
                             alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 1,
-                            py: 0.85,
-                            borderBottom: `1px solid ${COLORS.border}`,
+                            gap: 1.25,
+                            minWidth: 0,
                           }}
                         >
-                          <Box
+                          <Typography
+                            sx={{ color: COLORS.muted, fontSize: 14 }}
+                          >
+                            {index + 1}
+                          </Typography>
+
+                          <Typography
                             sx={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 1.25,
-                              minWidth: 0,
+                              fontSize: 12.5,
+                              color: COLORS.text,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
                             }}
                           >
-                            <Typography
-                              sx={{ color: COLORS.muted, fontSize: 14 }}
-                            >
-                              {index + 1}
-                            </Typography>
-
-                            <Typography
-                              sx={{
-                                fontSize: 12.5,
-                                color: COLORS.text,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {person.name}
-                            </Typography>
-                          </Box>
-
-                          <Chip
-                            label={person.average.toFixed(1)}
-                            size="small"
-                            sx={{
-                              height: 24,
-                              minWidth: 48,
-                              backgroundColor:
-                                person.average < 3
-                                  ? "#FCECEC"
-                                  : "#FBF4E8",
-                              color:
-                                person.average < 3
-                                  ? COLORS.danger
-                                  : "#A87519",
-                              fontWeight: 700,
-                              borderRadius: 1.5,
-                            }}
-                          />
+                            {person.name}
+                          </Typography>
                         </Box>
-                      ))
+
+                        <Chip
+                          label={person.average.toFixed(1)}
+                          size="small"
+                          sx={{
+                            height: 24,
+                            minWidth: 48,
+                            backgroundColor:
+                              person.average < 3 ? "#FCECEC" : "#FBF4E8",
+                            color:
+                              person.average < 3 ? COLORS.danger : "#A87519",
+                            fontWeight: 700,
+                            borderRadius: 1.5,
+                          }}
+                        />
+                      </Box>
+                    ))
                   )}
 
-                  {employeesNeedingSupport.length > 3 && (
+                  {/* {employeesNeedingSupport.length > 3 && (
                     <Typography sx={{ mt: 1, ...subtitleSx }}>
-                      Plus {employeesNeedingSupport.length - 3} more, each
-                      with focus areas
+                      Plus {employeesNeedingSupport.length - 3} more, each with
+                      focus areas
                     </Typography>
-                  )}
+                  )} */}
                 </Box>
               </Grid>
             </Grid>
@@ -1351,9 +1228,7 @@ const ManagerDashboard = () => {
     <Box>
       {renderStatistics()}
 
-      <Box sx={{ mt: 2 }}>
-        {renderPeriodFilters()}
-      </Box>
+      <Box sx={{ mt: 2 }}>{renderPeriodFilters()}</Box>
 
       {renderAIHighlights()}
 
@@ -1372,13 +1247,9 @@ const ManagerDashboard = () => {
       </Grid> */}
 
       <Grid container spacing={1.75} sx={{ mt: 0.1 }}>
-        <Grid size={{ xs: 12, md: 6 }}>
-          {renderReviewCompletionChart()}
-        </Grid>
+        <Grid size={{ xs: 12, md: 6 }}>{renderReviewCompletionChart()}</Grid>
 
-        <Grid size={{ xs: 12, md: 6 }}>
-          {renderPerformanceTrendsChart()}
-        </Grid>
+        <Grid size={{ xs: 12, md: 6 }}>{renderPerformanceTrendsChart()}</Grid>
       </Grid>
     </Box>
   );
@@ -1386,6 +1257,12 @@ const ManagerDashboard = () => {
   // --------------------------------------------------
   // Page content
   // --------------------------------------------------
+
+  const handleGoToReviews = (year: string, month: string) => {
+    setSelectedYear(year);
+    setSelectedMonth(month);
+    setActivePage("Monthly Reviews");
+  };
 
   const renderContent = () => {
     switch (activePage) {
@@ -1409,10 +1286,22 @@ const ManagerDashboard = () => {
         );
 
       case "AI Insights":
-        return <AIInsights employees={dashboard?.employees ?? []} />;
+        return (
+          <AIInsights
+            employees={dashboard?.employees ?? []}
+            refreshKey={refreshKey}
+            onGoToReviews={handleGoToReviews}
+          />
+        );
 
       case "Team Insights":
-        return <TeamInsights />;
+        return (
+          <TeamInsights
+            employees={dashboard?.employees ?? []}
+            refreshKey={refreshKey}
+            onGoToReviews={handleGoToReviews}
+          />
+        );
 
       default:
         return null;
@@ -1514,9 +1403,7 @@ const ManagerDashboard = () => {
                   minHeight: 42,
                   borderRadius: 2,
                   mb: 0.5,
-                  color: selected
-                    ? "#FFFFFF"
-                    : "rgba(255,255,255,0.72)",
+                  color: selected ? "#FFFFFF" : "rgba(255,255,255,0.72)",
                   "&.Mui-selected": {
                     backgroundColor: "rgba(91,137,245,0.2)",
                     color: "#FFFFFF",
@@ -1532,9 +1419,7 @@ const ManagerDashboard = () => {
                 <ListItemIcon
                   sx={{
                     minWidth: 36,
-                    color: selected
-                      ? "#91B2FF"
-                      : "rgba(255,255,255,0.58)",
+                    color: selected ? "#91B2FF" : "rgba(255,255,255,0.58)",
                   }}
                 >
                   {item.icon}

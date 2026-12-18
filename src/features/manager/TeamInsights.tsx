@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Box,
@@ -14,6 +14,8 @@ import {
 } from "@mui/material";
 import AutoAwesomeOutlinedIcon from "@mui/icons-material/AutoAwesomeOutlined";
 
+import type { Employee } from "../auth/types";
+import { getReviewsForPeriod } from "../../services/reviewService";
 import {
   generateTeamReport,
   getDashboardInsights,
@@ -21,7 +23,22 @@ import {
   type TeamReportRecord,
 } from "../../services/insightService";
 
-const TeamInsights = () => {
+const MIN_REVIEWS_FOR_REPORT: Record<ReportPeriod, number> = {
+  month: 1,
+  year: 3,
+};
+
+interface TeamInsightsProps {
+  employees: Employee[];
+  refreshKey?: number;
+  onGoToReviews?: (year: string, month: string) => void;
+}
+
+const TeamInsights = ({
+  employees,
+  refreshKey = 0,
+  onGoToReviews,
+}: TeamInsightsProps) => {
   const currentDate = new Date();
 
   const [period, setPeriod] = useState<ReportPeriod>("month");
@@ -33,15 +50,28 @@ const TeamInsights = () => {
   const [year, setYear] = useState(String(currentDate.getFullYear()));
 
   const [report, setReport] = useState<TeamReportRecord | null>(null);
+  const [reviewCounts, setReviewCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(false);
   const [loadingSaved, setLoadingSaved] = useState(true);
   const [error, setError] = useState("");
+  const [errorSeverity, setErrorSeverity] = useState<"error" | "warning">("error");
   const [cached, setCached] = useState(false);
 
   const selectedStart =
     period === "month" ? month : `${year}-01-01`;
 
-  // Load an existing report whenever the selected period changes.
+  const selectedYear = selectedStart.slice(0, 4);
+  const selectedMonth = period === "month" ? month.slice(5, 7) : "all";
+
+  const periodLabel =
+    period === "month"
+      ? new Date(`${month}T00:00:00`).toLocaleDateString("en-IN", {
+          month: "long",
+          year: "numeric",
+        })
+      : year;
+
+  // Load an existing report and period review counts whenever the period changes.
   useEffect(() => {
     let active = true;
 
@@ -49,21 +79,30 @@ const TeamInsights = () => {
       try {
         setLoadingSaved(true);
         setError("");
+        setErrorSeverity("error");
         setReport(null);
+        setReviewCounts({});
         setCached(false);
 
-        const result = await getDashboardInsights(
-          period,
-          selectedStart,
-        );
+        const [result, periodReviews] = await Promise.all([
+          getDashboardInsights(period, selectedStart),
+          getReviewsForPeriod(selectedYear, selectedMonth),
+        ]);
 
         if (!active) return;
 
+        const counts: Record<string, number> = {};
+        periodReviews.forEach((review) => {
+          counts[review.employee_id] = (counts[review.employee_id] ?? 0) + 1;
+        });
+
         setReport(result.team_report);
+        setReviewCounts(counts);
         setCached(Boolean(result.team_report));
       } catch (err) {
         if (!active) return;
 
+        setErrorSeverity("error");
         setError(
           err instanceof Error
             ? err.message
@@ -79,12 +118,55 @@ const TeamInsights = () => {
     return () => {
       active = false;
     };
-  }, [period, selectedStart]);
+  }, [period, selectedStart, selectedYear, selectedMonth, refreshKey]);
+
+  const minRequired = MIN_REVIEWS_FOR_REPORT[period];
+
+  const pendingEmployees = useMemo(
+    () =>
+      employees.filter((employee) => (reviewCounts[employee.id] ?? 0) === 0),
+    [employees, reviewCounts],
+  );
+
+  const insufficientReviewEmployees = useMemo(
+    () =>
+      period === "year"
+        ? employees.filter((employee) => {
+            const count = reviewCounts[employee.id] ?? 0;
+            return count > 0 && count < minRequired;
+          })
+        : [],
+    [employees, reviewCounts, period, minRequired],
+  );
+
+  const eligibleEmployeesCount = useMemo(
+    () =>
+      employees.filter(
+        (employee) => (reviewCounts[employee.id] ?? 0) >= minRequired,
+      ).length,
+    [employees, reviewCounts, minRequired],
+  );
+
+  const hasPendingReviews = pendingEmployees.length > 0;
+  const notEnoughEligible = eligibleEmployeesCount < 2;
+  const canGenerateReport =
+    employees.length >= 2 && !hasPendingReviews && !notEnoughEligible;
 
   const handleGenerate = async (force = false) => {
+    if (hasPendingReviews || notEnoughEligible || employees.length < 2) {
+      setErrorSeverity("warning");
+      setError(
+        hasPendingReviews
+          ? `Cannot generate the team AI insight for ${periodLabel} yet because ${pendingEmployees.length} employee${pendingEmployees.length === 1 ? "" : "s"} still ${pendingEmployees.length === 1 ? "has a pending review" : "have pending reviews"}.`
+          : `At least 2 employees with ${minRequired}+ review${minRequired === 1 ? "" : "s"} in ${periodLabel} are required to generate a team AI insight.`,
+      );
+      return;
+    }
+
     try {
       setLoading(true);
       setError("");
+      setErrorSeverity("error");
 
       const result = await generateTeamReport(
         period,
@@ -95,11 +177,16 @@ const TeamInsights = () => {
       setReport(result.report);
       setCached(result.cached);
     } catch (err) {
-      setError(
+      const message =
         err instanceof Error
           ? err.message
-          : "Unable to generate the team report.",
+          : "Unable to generate the team report.";
+      const isMissingReviewsError = /no reviews|at least 2 employees/i.test(
+        message,
       );
+
+      setErrorSeverity(isMissingReviewsError ? "warning" : "error");
+      setError(message);
     } finally {
       setLoading(false);
     }
@@ -194,7 +281,7 @@ const TeamInsights = () => {
                   <AutoAwesomeOutlinedIcon />
                 )
               }
-              disabled={loading || loadingSaved}
+              disabled={loading || loadingSaved || !canGenerateReport}
               onClick={() => handleGenerate()}
               sx={{ textTransform: "none" }}
             >
@@ -210,23 +297,67 @@ const TeamInsights = () => {
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, mt: 2 }}>
               <CircularProgress size={15} />
               <Typography sx={{ fontSize: 11, color: "text.secondary" }}>
-                Checking for an existing report...
+                Checking reviews and existing report...
               </Typography>
             </Box>
           )}
 
+          {!loadingSaved && (hasPendingReviews || notEnoughEligible) && (
+            <Alert
+              severity="warning"
+              sx={{ mt: 2 }}
+              action={
+                onGoToReviews ? (
+                  <Button
+                    color="inherit"
+                    size="small"
+                    onClick={() => onGoToReviews(selectedYear, selectedMonth)}
+                    sx={{ textTransform: "none", whiteSpace: "nowrap" }}
+                  >
+                    Go to Reviews
+                  </Button>
+                ) : undefined
+              }
+            >
+              <Typography sx={{ fontSize: 12.5, fontWeight: 700 }}>
+                {hasPendingReviews
+                  ? `Cannot generate team AI insight for ${periodLabel} yet`
+                  : `Not enough reviews to generate team AI insight for ${periodLabel}`}
+              </Typography>
+
+              <Typography sx={{ mt: 0.5, fontSize: 12 }}>
+                {hasPendingReviews
+                  ? `${pendingEmployees.length} employee${pendingEmployees.length === 1 ? "" : "s"} still ${pendingEmployees.length === 1 ? "has a pending review" : "have pending reviews"} for ${periodLabel}. Submit all pending reviews to generate the team AI insight.`
+                  : `At least 2 employees need ${minRequired}+ review${minRequired === 1 ? "" : "s"} in ${periodLabel} before a team AI insight can be generated.`}
+              </Typography>
+
+              {insufficientReviewEmployees.length > 0 && (
+                <Typography sx={{ mt: 0.75, fontSize: 11.5 }}>
+                  Also, {insufficientReviewEmployees.length} employee
+                  {insufficientReviewEmployees.length === 1 ? "" : "s"}{" "}
+                  {insufficientReviewEmployees.length === 1 ? "has" : "have"}{" "}
+                  fewer than {minRequired} reviews in {year}.
+                </Typography>
+              )}
+            </Alert>
+          )}
+
           {error && (
-            <Alert severity="error" sx={{ mt: 2 }}>
+            <Alert severity={errorSeverity} sx={{ mt: 2 }}>
               {error}
             </Alert>
           )}
 
-          {!loadingSaved && !loading && !report && !error && (
-            <Alert severity="info" sx={{ mt: 2 }}>
-              No saved report exists for this period. Generate a report to view
-              team insights.
-            </Alert>
-          )}
+          {!loadingSaved &&
+            !loading &&
+            !report &&
+            !error &&
+            canGenerateReport && (
+              <Alert severity="info" sx={{ mt: 2 }}>
+                No saved report exists for this period. Generate a report to
+                view team insights.
+              </Alert>
+            )}
         </CardContent>
       </Card>
 
@@ -263,7 +394,7 @@ const TeamInsights = () => {
               <Button
                 size="small"
                 variant="outlined"
-                disabled={loading || loadingSaved}
+                disabled={loading || loadingSaved || !canGenerateReport}
                 onClick={() => handleGenerate(true)}
                 sx={{ textTransform: "none" }}
               >

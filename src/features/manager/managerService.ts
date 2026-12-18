@@ -25,52 +25,7 @@ const getAverage = (reviews: ReviewRecord[]) => {
   return Number((total / (reviews.length * 3)).toFixed(1));
 };
 
-export const getManagerDashboardData = async (
-  period: ReviewPeriod,
-) => {
-  const [employees, reviews, currentMonthReviews] = await Promise.all([
-    getEmployees(),
-    getReviewsForPeriod(period.year, period.month),
-    getReviewsForPeriod(
-      String(new Date().getFullYear()),
-      String(new Date().getMonth() + 1).padStart(2, "0"),
-    ),
-  ]);
-
-  const employeeList = employees.filter(
-    (employee) => employee.role === "employee",
-  );
-
-  const completedEmployeeIds = new Set(
-    reviews.map((review) => review.employee_id),
-  );
-
-  const currentMonthReviewedEmployeeIds = new Set(
-    currentMonthReviews.map((review) => review.employee_id),
-  );
-
-  const completedReviews = completedEmployeeIds.size;
-  const pendingReviews = Math.max(
-    employeeList.length - completedReviews,
-    0,
-  );
-
-  return {
-    employees: employeeList,
-    totalEmployees: employeeList.length,
-    completedReviews,
-    pendingReviews,
-    averageScore: getAverage(reviews),
-    completedEmployeeIds,
-    currentMonthReviewedEmployeeIds,
-  };
-};
-
-export const getMonthlyPerformanceTrends = async (
-  period: ReviewPeriod,
-) => {
-  const reviews = await getReviewsForPeriod(period.year, period.month);
-
+const buildMonthlyPerformanceTrends = (reviews: ReviewRecord[]) => {
   const monthlyGroups = new Map<
     string,
     {
@@ -112,6 +67,39 @@ export const getMonthlyPerformanceTrends = async (
   }));
 };
 
+export const getManagerDashboardData = async (
+  period: ReviewPeriod,
+) => {
+  const [employees, reviews] = await Promise.all([
+    getEmployees(),
+    getReviewsForPeriod(period.year, period.month),
+  ]);
+
+  const employeeList = employees.filter(
+    (employee) => employee.role === "employee",
+  );
+
+  const completedEmployeeIds = new Set(
+    reviews.map((review) => review.employee_id),
+  );
+
+  const completedReviews = completedEmployeeIds.size;
+  const pendingReviews = Math.max(
+    employeeList.length - completedReviews,
+    0,
+  );
+
+  return {
+    employees: employeeList,
+    reviews,
+    monthlyTrends: buildMonthlyPerformanceTrends(reviews),
+    totalEmployees: employeeList.length,
+    completedReviews,
+    pendingReviews,
+    averageScore: getAverage(reviews),
+    completedEmployeeIds,
+  };
+};
 
 export const getManagerDashboardInsights = async (
   period: ReviewPeriod,

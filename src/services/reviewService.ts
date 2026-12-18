@@ -39,6 +39,24 @@ export interface PaginatedReviews {
 const reviewColumns =
   "id, employee_id, manager_id, review_month, output_quality, attendance, teamwork, comment, ai_assisted, created_at";
 
+const CACHE_TTL_MS = 60_000;
+
+type CacheEntry<T> = {
+  data?: T;
+  promise?: Promise<T>;
+  timestamp: number;
+};
+
+const reviewsCache = new Map<string, CacheEntry<PaginatedReviews>>();
+const periodReviewsCache = new Map<string, CacheEntry<ReviewRecord[]>>();
+let yearsCache: CacheEntry<string[]> | null = null;
+
+const invalidateReviewCaches = () => {
+  reviewsCache.clear();
+  periodReviewsCache.clear();
+  yearsCache = null;
+};
+
 export const createReview = async (review: CreateReviewDto) => {
   const { data, error } = await supabase
     .from("performance_reviews")
@@ -56,6 +74,8 @@ export const createReview = async (review: CreateReviewDto) => {
 
   if (error) throw new Error(error.message);
 
+  invalidateReviewCaches();
+
   return data;
 };
 
@@ -69,40 +89,63 @@ export const getReviews = async ({
   pageSize = 10,
   employeeId,
 }: ReviewQueryOptions): Promise<PaginatedReviews> => {
+  const cacheKey = `${year}:${month}:${page}:${pageSize}:${employeeId ?? "all"}`;
+  const existing = reviewsCache.get(cacheKey);
+  const now = Date.now();
+
+  if (existing?.data && now - existing.timestamp < CACHE_TTL_MS) {
+    return existing.data;
+  }
+
+  if (existing?.promise) {
+    return existing.promise;
+  }
+
   const from = (page - 1) * pageSize;
   const to = from + pageSize - 1;
 
-  let query = supabase
-    .from("performance_reviews")
-    .select(reviewColumns, { count: "exact" })
-    .order("review_month", { ascending: false });
+  const request = (async (): Promise<PaginatedReviews> => {
+    let query = supabase
+      .from("performance_reviews")
+      .select(reviewColumns, { count: "exact" })
+      .order("review_month", { ascending: false });
 
-  // Filter by year when selected.
-  if (year !== "all") {
-    query = query
-      .gte("review_month", `${year}-01-01`)
-      .lt("review_month", `${Number(year) + 1}-01-01`);
-  }
+    // Filter by year when selected.
+    if (year !== "all") {
+      query = query
+        .gte("review_month", `${year}-01-01`)
+        .lt("review_month", `${Number(year) + 1}-01-01`);
+    }
 
-  // Filter by month, including across all years.
-  if (month !== "all") {
-    query = query.eq("review_month_number", Number(month));
-  }
+    // Filter by month, including across all years.
+    if (month !== "all") {
+      query = query.eq("review_month_number", Number(month));
+    }
 
-  // Filter employee when requested.
-  if (employeeId) {
-    query = query.eq("employee_id", employeeId);
-  }
+    // Filter employee when requested.
+    if (employeeId) {
+      query = query.eq("employee_id", employeeId);
+    }
 
-  // Server-side pagination for every filter combination.
-  const { data, error, count } = await query.range(from, to);
+    // Server-side pagination for every filter combination.
+    const { data, error, count } = await query.range(from, to);
 
-  if (error) throw new Error(error.message);
+    if (error) {
+      reviewsCache.delete(cacheKey);
+      throw new Error(error.message);
+    }
 
-  return {
-    reviews: (data ?? []) as ReviewRecord[],
-    totalCount: count ?? 0,
-  };
+    const result: PaginatedReviews = {
+      reviews: (data ?? []) as ReviewRecord[],
+      totalCount: count ?? 0,
+    };
+
+    reviewsCache.set(cacheKey, { data: result, timestamp: Date.now() });
+    return result;
+  })();
+
+  reviewsCache.set(cacheKey, { promise: request, timestamp: now });
+  return request;
 };
 
 
@@ -115,54 +158,95 @@ export const getReviewsForPeriod = async (
   month: string,
   employeeId?: string,
 ): Promise<ReviewRecord[]> => {
-  let query = supabase
-    .from("performance_reviews")
-    .select(reviewColumns)
-    .order("review_month", { ascending: true });
+  const cacheKey = `${year}:${month}:${employeeId ?? "all"}`;
+  const existing = periodReviewsCache.get(cacheKey);
+  const now = Date.now();
 
-  // Apply year filter only when a specific year is selected.
-  if (year !== "all") {
-    query = query
-      .gte("review_month", `${year}-01-01`)
-      .lte("review_month", `${year}-12-01`);
+  if (existing?.data && now - existing.timestamp < CACHE_TTL_MS) {
+    return existing.data;
   }
 
-  // Apply employee filter.
-  if (employeeId) {
-    query = query.eq("employee_id", employeeId);
+  if (existing?.promise) {
+    return existing.promise;
   }
 
-  const { data, error } = await query.range(0, 999);
+  const request = (async (): Promise<ReviewRecord[]> => {
+    let query = supabase
+      .from("performance_reviews")
+      .select(reviewColumns)
+      .order("review_month", { ascending: true });
 
-  if (error) throw new Error(error.message);
+    // Apply year filter only when a specific year is selected.
+    if (year !== "all") {
+      query = query
+        .gte("review_month", `${year}-01-01`)
+        .lte("review_month", `${year}-12-01`);
+    }
 
-  let reviews = (data ?? []) as ReviewRecord[];
+    // Apply employee filter.
+    if (employeeId) {
+      query = query.eq("employee_id", employeeId);
+    }
 
-  // Apply month filter.
-  if (month !== "all") {
-    reviews = reviews.filter(
-      (review) => review.review_month.slice(5, 7) === month,
-    );
-  }
+    const { data, error } = await query.range(0, 999);
 
-  return reviews;
+    if (error) {
+      periodReviewsCache.delete(cacheKey);
+      throw new Error(error.message);
+    }
+
+    let reviews = (data ?? []) as ReviewRecord[];
+
+    // Apply month filter.
+    if (month !== "all") {
+      reviews = reviews.filter(
+        (review) => review.review_month.slice(5, 7) === month,
+      );
+    }
+
+    periodReviewsCache.set(cacheKey, { data: reviews, timestamp: Date.now() });
+    return reviews;
+  })();
+
+  periodReviewsCache.set(cacheKey, { promise: request, timestamp: now });
+  return request;
 };
 
 
 export const getAvailableReviewYears = async (): Promise<string[]> => {
-  const { data, error } = await supabase
-    .from("performance_reviews")
-    .select("review_month")
-    .order("review_month", { ascending: false });
+  const now = Date.now();
 
-  if (error) throw new Error(error.message);
+  if (yearsCache?.data && now - yearsCache.timestamp < CACHE_TTL_MS) {
+    return yearsCache.data;
+  }
 
-  const years = new Set(
-    (data ?? []).map((review) => review.review_month.slice(0, 4)),
-  );
+  if (yearsCache?.promise) {
+    return yearsCache.promise;
+  }
 
-  // Always include the current year so new reviews can be submitted.
-  years.add(String(new Date().getFullYear()));
+  const request = (async (): Promise<string[]> => {
+    const { data, error } = await supabase
+      .from("performance_reviews")
+      .select("review_month")
+      .order("review_month", { ascending: false });
 
-  return [...years].sort((a, b) => b.localeCompare(a));
+    if (error) {
+      yearsCache = null;
+      throw new Error(error.message);
+    }
+
+    const years = new Set(
+      (data ?? []).map((review) => review.review_month.slice(0, 4)),
+    );
+
+    // Always include the current year so new reviews can be submitted.
+    years.add(String(new Date().getFullYear()));
+
+    const sorted = [...years].sort((a, b) => b.localeCompare(a));
+    yearsCache = { data: sorted, timestamp: Date.now() };
+    return sorted;
+  })();
+
+  yearsCache = { promise: request, timestamp: now };
+  return request;
 };
