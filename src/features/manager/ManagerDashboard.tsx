@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import {
@@ -9,73 +10,133 @@ import {
   Button,
   Card,
   CardContent,
+  Chip,
   CircularProgress,
   Divider,
   Drawer,
+  FormControl,
   Grid,
   List,
   ListItemButton,
   ListItemIcon,
   ListItemText,
-  Paper,
-  Tab,
-  Tabs,
+  MenuItem,
+  Select,
+  Snackbar,
   Toolbar,
   Typography,
 } from "@mui/material";
 
 import DashboardOutlinedIcon from "@mui/icons-material/DashboardOutlined";
 import RateReviewOutlinedIcon from "@mui/icons-material/RateReviewOutlined";
-import GroupsOutlinedIcon from "@mui/icons-material/GroupsOutlined";
 import AutoAwesomeOutlinedIcon from "@mui/icons-material/AutoAwesomeOutlined";
+import GroupsOutlinedIcon from "@mui/icons-material/GroupsOutlined";
 import LogoutOutlinedIcon from "@mui/icons-material/LogoutOutlined";
 
 import {
   ResponsiveContainer,
   PieChart,
   Pie,
-  Cell,
   Tooltip,
-  Legend,
   BarChart,
   Bar,
   XAxis,
   YAxis,
   CartesianGrid,
-  Sector,
 } from "recharts";
 
-import { getSession, clearSession } from "../auth/session";
+import { getSession } from "../auth/session";
+import { logout } from "../auth/authUtils";
+
 import {
   getManagerDashboardData,
   getMonthlyPerformanceTrends,
+  getManagerDashboardInsights,
 } from "./managerService";
 
-import ReviewForm from "./ReviewForm";
+import { getAvailableReviewYears } from "../../services/reviewService";
+
+import type { DashboardInsights } from "../../services/insightService";
+
 import ReviewList from "./ReviewList";
+import AIInsights from "./AIInsights";
+import TeamInsights from "./TeamInsights";
 
-const drawerWidth = 250;
+const DRAWER_WIDTH = 230;
 
-const chartColors = {
-  completed: "#16A34A",
-  pending: "#D97706",
-  outputQuality: "#2563EB",
-  attendance: "#0D9488",
-  teamwork: "#9333EA",
+const COLORS = {
+  navy: "#172B4D",
+  blue: "#356AE6",
+  teal: "#0F9D91",
+  purple: "#8264C8",
+  background: "#F5F7FA",
+  border: "#E6EAF0",
+  muted: "#718096",
+  text: "#243247",
+  completed: "#18866F",
+  pending: "#D99A32",
+  danger: "#C44949",
 };
 
-const menuItems = [
-  { label: "Overview", icon: <DashboardOutlinedIcon /> },
-  { label: "Monthly Reviews", icon: <RateReviewOutlinedIcon /> },
-  { label: "Employees", icon: <GroupsOutlinedIcon /> },
-  { label: "AI Insights", icon: <AutoAwesomeOutlinedIcon /> },
+const MONTHS = [
+  { value: "all", label: "All months" },
+  { value: "01", label: "January" },
+  { value: "02", label: "February" },
+  { value: "03", label: "March" },
+  { value: "04", label: "April" },
+  { value: "05", label: "May" },
+  { value: "06", label: "June" },
+  { value: "07", label: "July" },
+  { value: "08", label: "August" },
+  { value: "09", label: "September" },
+  { value: "10", label: "October" },
+  { value: "11", label: "November" },
+  { value: "12", label: "December" },
 ];
+
+const menuItems = [
+  {
+    label: "Dashboard Overview",
+    icon: <DashboardOutlinedIcon />,
+  },
+  {
+    label: "Monthly Reviews",
+    icon: <RateReviewOutlinedIcon />,
+  },
+  {
+    label: "AI Insights",
+    icon: <AutoAwesomeOutlinedIcon />,
+  },
+  {
+    label: "Team Insights",
+    icon: <GroupsOutlinedIcon />,
+  },
+];
+
+const cardSx = {
+  height: "100%",
+  border: `1px solid ${COLORS.border}`,
+  borderRadius: 2.5,
+  boxShadow: "0 2px 8px rgba(25, 42, 70, 0.035)",
+  backgroundColor: "#FFFFFF",
+};
+
+const sectionTitleSx = {
+  fontSize: 15,
+  fontWeight: 700,
+  color: COLORS.text,
+};
+
+const subtitleSx = {
+  fontSize: 11.5,
+  color: COLORS.muted,
+};
 
 const ManagerDashboard = () => {
   const navigate = useNavigate();
   const user = getSession();
 
-  const [activePage, setActivePage] = useState("Overview");
+  const [activePage, setActivePage] = useState("Dashboard Overview");
 
   const [dashboard, setDashboard] = useState<Awaited<
     ReturnType<typeof getManagerDashboardData>
@@ -85,22 +146,56 @@ const ManagerDashboard = () => {
     Awaited<ReturnType<typeof getMonthlyPerformanceTrends>>
   >([]);
 
+  const [dashboardInsights, setDashboardInsights] =
+    useState<DashboardInsights | null>(null);
+
   const [loading, setLoading] = useState(true);
+  const [insightsLoading, setInsightsLoading] = useState(false);
+
   const [error, setError] = useState("");
+  const [insightsError, setInsightsError] = useState("");
+
   const [refreshKey, setRefreshKey] = useState(0);
-  const [reviewTab, setReviewTab] = useState(0);
+  const [insightsRefreshKey, setInsightsRefreshKey] = useState(0);
+
+  const [selectedYear, setSelectedYear] = useState(
+    String(new Date().getFullYear()),
+  );
+
+  const [selectedMonth, setSelectedMonth] = useState("all");
+
+  const [availableYears, setAvailableYears] = useState<string[]>([]);
+  const [notificationOpen, setNotificationOpen] = useState(false);
+
+  // --------------------------------------------------
+  // Load dashboard data
+  // --------------------------------------------------
 
   const loadDashboard = useCallback(async () => {
     try {
       setError("");
 
-      const [dashboardData, trendData] = await Promise.all([
-        getManagerDashboardData(),
-        getMonthlyPerformanceTrends(),
+      const period = {
+        year: selectedYear,
+        month: selectedMonth,
+      };
+
+      const [dashboardData, trendData, years] = await Promise.all([
+        getManagerDashboardData(period),
+        getMonthlyPerformanceTrends(period),
+        getAvailableReviewYears(),
       ]);
 
       setDashboard(dashboardData);
       setMonthlyTrends(trendData);
+
+      const currentYear = String(new Date().getFullYear());
+
+      setAvailableYears(
+        Array.from(new Set([...years, currentYear])).sort(
+          (a, b) => Number(b) - Number(a),
+        ),
+      );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Unable to load dashboard.",
@@ -108,647 +203,1364 @@ const ManagerDashboard = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedYear, selectedMonth]);
 
   useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+    if (!user) {
+      navigate("/", { replace: true });
+      return;
+    }
 
-  const handleLogout = () => {
-    clearSession();
-    navigate("/", { replace: true });
-  };
+    loadDashboard();
+  }, [user?.id, navigate, loadDashboard, refreshKey]);
+
+  // --------------------------------------------------
+  // Load saved AI insights
+  // --------------------------------------------------
+
+  useEffect(() => {
+    if (!user) return;
+
+    let isActive = true;
+
+    const loadInsights = async () => {
+      try {
+        setInsightsLoading(true);
+        setInsightsError("");
+
+        const result = await getManagerDashboardInsights({
+          year: selectedYear,
+          month: selectedMonth,
+        });
+
+        if (isActive) {
+          setDashboardInsights(result);
+        }
+      } catch (err) {
+        if (isActive) {
+          setInsightsError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load dashboard insights.",
+          );
+        }
+      } finally {
+        if (isActive) {
+          setInsightsLoading(false);
+        }
+      }
+    };
+
+    loadInsights();
+
+    return () => {
+      isActive = false;
+    };
+  }, [
+    user?.id,
+    selectedYear,
+    selectedMonth,
+    insightsRefreshKey,
+  ]);
+
+  // --------------------------------------------------
+  // Review actions
+  // --------------------------------------------------
+
+  const handleLogout = () => logout(navigate);
 
   const handleReviewSuccess = () => {
-    setRefreshKey((prev) => prev + 1);
-    loadDashboard();
+    setRefreshKey((previous) => previous + 1);
+    setInsightsRefreshKey((previous) => previous + 1);
+    setNotificationOpen(true);
   };
 
-  // Dashboard statistics
-  const statistics = dashboard
-    ? [
-        {
-          label: "Total Employees",
-          value: dashboard.totalEmployees,
-          color: "#2563EB",
-        },
-        {
-          label: "Reviews Completed",
-          value: dashboard.completedReviews,
-          color: "#16A34A",
-        },
-        {
-          label: "Pending Reviews",
-          value: dashboard.pendingReviews,
-          color: "#D97706",
-        },
-      ]
-    : [];
+  const getReviewMonth = () => {
+    const now = new Date();
 
-  // Pie chart data
-  const reviewChartData = [
+    const month =
+      selectedMonth !== "all"
+        ? selectedMonth
+        : String(now.getMonth() + 1).padStart(2, "0");
+
+    return `${selectedYear}-${month}-01`;
+  };
+
+  // --------------------------------------------------
+  // Dashboard calculations
+  // --------------------------------------------------
+
+  const totalEmployees = dashboard?.totalEmployees ?? 0;
+  const completedReviews = dashboard?.completedReviews ?? 0;
+  const pendingReviews = dashboard?.pendingReviews ?? 0;
+
+  const employeeInsights =
+    dashboardInsights?.employee_insights ?? [];
+
+  const teamReport = dashboardInsights?.team_report?.report;
+
+  const topPerformers = teamReport?.top_performers ?? [];
+  const employeesNeedingSupport = teamReport?.needs_support ?? [];
+
+  const needsAttentionCount = employeeInsights.filter(
+    (item) => item.status === "needs_attention",
+  ).length;
+
+  const completionRate = totalEmployees
+    ? Math.round((completedReviews / totalEmployees) * 100)
+    : 0;
+
+  // Biggest improvements and declines.
+
+  const biggestMovers = useMemo(() => {
+    const withChanges = employeeInsights.filter(
+      (item) => item.facts.change !== null,
+    );
+
+    const improvements = withChanges
+      .filter((item) => (item.facts.change ?? 0) > 0)
+      .sort(
+        (a, b) =>
+          (b.facts.change ?? 0) - (a.facts.change ?? 0),
+      )
+      .slice(0, 2);
+
+    const declines = withChanges
+      .filter((item) => (item.facts.change ?? 0) < 0)
+      .sort(
+        (a, b) =>
+          (a.facts.change ?? 0) - (b.facts.change ?? 0),
+      )
+      .slice(0, 2);
+
+    return [...improvements, ...declines];
+  }, [employeeInsights]);
+
+  // Calculate dimension averages using each employee's latest
+  // history entry and compare with their previous history entry.
+
+  const dimensionSummary = useMemo(() => {
+    const dimensions = [
+      {
+        key: "output_quality",
+        label: "Output quality",
+        color: COLORS.blue,
+      },
+      {
+        key: "teamwork",
+        label: "Teamwork",
+        color: COLORS.purple,
+      },
+      {
+        key: "attendance",
+        label: "Attendance",
+        color: COLORS.teal,
+      },
+    ] as const;
+
+    return dimensions.map((dimension) => {
+      const currentScores: number[] = [];
+      const previousScores: number[] = [];
+
+      employeeInsights.forEach((employee) => {
+        const history = [...employee.facts.history].sort(
+          (a, b) => a.month.localeCompare(b.month),
+        );
+
+        const currentIndex = history.findIndex(
+          (entry) => entry.month === employee.insight_month,
+        );
+
+        const latestIndex =
+          currentIndex >= 0 ? currentIndex : history.length - 1;
+
+        if (latestIndex < 0) return;
+
+        const current = history[latestIndex];
+        const previous = history[latestIndex - 1];
+
+        currentScores.push(current[dimension.key]);
+
+        if (previous) {
+          previousScores.push(previous[dimension.key]);
+        }
+      });
+
+      const average = currentScores.length
+        ? currentScores.reduce((sum, score) => sum + score, 0) /
+          currentScores.length
+        : 0;
+
+      const previousAverage = previousScores.length
+        ? previousScores.reduce((sum, score) => sum + score, 0) /
+          previousScores.length
+        : null;
+
+      return {
+        ...dimension,
+        average: Number(average.toFixed(1)),
+        change:
+          previousAverage === null
+            ? null
+            : Number((average - previousAverage).toFixed(1)),
+        hasData: currentScores.length > 0,
+      };
+    });
+  }, [employeeInsights]);
+
+  const weakestDimension = useMemo(
+    () =>
+      [...dimensionSummary]
+        .filter((item) => item.hasData)
+        .sort((a, b) => a.average - b.average)[0],
+    [dimensionSummary],
+  );
+
+  const statistics = [
     {
-      name: "Completed",
-      value: dashboard?.completedReviews ?? 0,
+      label: "Total employees",
+      value: totalEmployees,
+      description: "In your team",
+      color: COLORS.blue,
+      background: "#EEF3FF",
+      icon: <GroupsOutlinedIcon />,
     },
     {
-      name: "Pending",
-      value: dashboard?.pendingReviews ?? 0,
+      label: "Reviews completed",
+      value: completedReviews,
+      description: "Employees reviewed",
+      color: COLORS.completed,
+      background: "#E9F7F2",
+      icon: <RateReviewOutlinedIcon />,
+    },
+    {
+      label: "Pending reviews",
+      value: pendingReviews,
+      description: "Reviews remaining",
+      color: COLORS.pending,
+      background: "#FBF4E8",
+      icon: <RateReviewOutlinedIcon />,
+    },
+    {
+      label: "Needs attention",
+      value: needsAttentionCount,
+      description: "Flagged by trends",
+      color: COLORS.danger,
+      background: "#FCEEEE",
+      icon: <AutoAwesomeOutlinedIcon />,
     },
   ];
 
-  const pieColors = [chartColors.completed, chartColors.pending];
+  const reviewChartData = [
+    {
+      name: "Completed",
+      value: completedReviews,
+      fill: COLORS.completed,
+    },
+    {
+      name: "Pending",
+      value: pendingReviews,
+      fill: COLORS.pending,
+    },
+  ];
 
-  // Overview page
-  const renderOverview = () => (
-    <Box>
-      {/* KPI Cards */}
-      <Grid container spacing={2.5}>
-        {statistics.map((stat) => (
-          <Grid key={stat.label} size={{ xs: 12, sm: 4 }}>
-            <Card
-              elevation={0}
-              sx={{
-                height: "100%",
-                border: "1px solid",
-                borderColor: "divider",
-                borderRadius: 3,
-              }}
+  const periodLabel =
+    selectedMonth === "all"
+      ? `${selectedYear} full year`
+      : `${MONTHS.find((month) => month.value === selectedMonth)?.label} ${selectedYear}`;
+
+  // --------------------------------------------------
+  // Period filters
+  // --------------------------------------------------
+
+  const renderPeriodFilters = () => (
+    <Box sx={{ display: "flex", gap: 1.5, flexWrap: "wrap" }}>
+      <FormControl size="small" sx={{ minWidth: 115 }}>
+        <Select
+          value={selectedYear}
+          onChange={(event) => setSelectedYear(event.target.value)}
+          sx={{
+            backgroundColor: "#FFFFFF",
+            borderRadius: 2,
+            fontSize: 12.5,
+          }}
+        >
+          {availableYears.map((year) => (
+            <MenuItem key={year} value={year} sx={{ fontSize: 12.5 }}>
+              {year}
+            </MenuItem>
+          ))}
+        </Select>
+      </FormControl>
+
+      <FormControl size="small" sx={{ minWidth: 145 }}>
+        <Select
+          value={selectedMonth}
+          onChange={(event) => setSelectedMonth(event.target.value)}
+          sx={{
+            backgroundColor: "#FFFFFF",
+            borderRadius: 2,
+            fontSize: 12.5,
+          }}
+        >
+          {MONTHS.map((month) => (
+            <MenuItem
+              key={month.value}
+              value={month.value}
+              sx={{ fontSize: 12.5 }}
             >
-              <CardContent sx={{ p: 2.5 }}>
-                <Typography variant="body2" color="text.secondary">
-                  {stat.label}
-                </Typography>
-
-                <Typography
-                  variant="h4"
-                  sx={{
-                    fontWeight: 700,
-                    mt: 1,
-                    color: stat.color,
-                  }}
-                >
-                  {stat.value}
-                </Typography>
-              </CardContent>
-            </Card>
-          </Grid>
-        ))}
-      </Grid>
-
-      {/* Charts */}
-      <Grid container spacing={3} sx={{ mt: 0.5 }}>
-        {/* Review Completion Pie Chart */}
-        <Grid size={{ xs: 12, md: 6 }}>
-          <Card
-            elevation={0}
-            sx={{
-              height: "100%",
-              border: "1px solid",
-              borderColor: "divider",
-              borderRadius: 3,
-            }}
-          >
-            <CardContent sx={{ p: 3 }}>
-              <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                Review Completion
-              </Typography>
-
-              <Typography variant="body2" color="text.secondary">
-                Current month's review status
-              </Typography>
-
-              {dashboard!.totalEmployees === 0 ? (
-                <Box
-                  sx={{
-                    height: 300,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Typography color="text.secondary">
-                    No employees available.
-                  </Typography>
-                </Box>
-              ) : (
-                <Box sx={{ width: "100%", height: 300, mt: 2 }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={reviewChartData}
-                        dataKey="value"
-                        nameKey="name"
-                        cx="50%"
-                        cy="45%"
-                        innerRadius={65}
-                        outerRadius={95}
-                        paddingAngle={3}
-                        label={({ name, percent }) =>
-                          `${name} ${((percent ?? 0) * 100).toFixed(0)}%`
-                        }
-                        shape={(props) => (
-                          <Sector
-                            {...props}
-                            fill={
-                              props.payload.name === "Completed"
-                                ? "#16A34A"
-                                : "#F59E0B"
-                            }
-                          />
-                        )}
-                      />
-
-                      <Tooltip />
-                      <Legend
-                        content={() => (
-                          <Box
-                            sx={{
-                              display: "flex",
-                              justifyContent: "center",
-                              gap: 3,
-                              mt: 2,
-                            }}
-                          >
-                            {reviewChartData.map((item) => (
-                              <Box
-                                key={item.name}
-                                sx={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 1,
-                                }}
-                              >
-                                <Box
-                                  sx={{
-                                    width: 10,
-                                    height: 10,
-                                    borderRadius: "50%",
-                                    bgcolor:
-                                      item.name === "Completed"
-                                        ? "#16A34A"
-                                        : "#F59E0B",
-                                  }}
-                                />
-                                <Typography variant="body2">
-                                  {item.name}
-                                </Typography>
-                              </Box>
-                            ))}
-                          </Box>
-                        )}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
-                </Box>
-              )}
-            </CardContent>
-          </Card>
-        </Grid>
-
-        {/* Monthly Performance Bar Chart */}
-        <Grid size={{ xs: 12, md: 6 }}>
-          <Card
-            elevation={0}
-            sx={{
-              height: "100%",
-              border: "1px solid",
-              borderColor: "divider",
-              borderRadius: 3,
-            }}
-          >
-            <CardContent sx={{ p: 3 }}>
-              <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                Performance Trends
-              </Typography>
-
-              <Typography variant="body2" color="text.secondary">
-                Monthly average scores · Last 6 months
-              </Typography>
-
-              {monthlyTrends.length === 0 ? (
-                <Box
-                  sx={{
-                    height: 300,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    textAlign: "center",
-                  }}
-                >
-                  <Typography color="text.secondary">
-                    No historical review data available yet.
-                  </Typography>
-                </Box>
-              ) : (
-                <Box sx={{ width: "100%", height: 300, mt: 2 }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={monthlyTrends}
-                      margin={{
-                        top: 10,
-                        right: 5,
-                        left: -20,
-                        bottom: 5,
-                      }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
-
-                      <XAxis dataKey="month" tick={{ fontSize: 12 }} />
-
-                      <YAxis
-                        domain={[0, 5]}
-                        ticks={[0, 1, 2, 3, 4, 5]}
-                        tick={{ fontSize: 12 }}
-                      />
-
-                      <Tooltip />
-                      <Legend />
-
-                      <Bar
-                        dataKey="outputQuality"
-                        name="Output Quality"
-                        fill={chartColors.outputQuality}
-                        radius={[4, 4, 0, 0]}
-                      />
-
-                      <Bar
-                        dataKey="attendance"
-                        name="Attendance"
-                        fill={chartColors.attendance}
-                        radius={[4, 4, 0, 0]}
-                      />
-
-                      <Bar
-                        dataKey="teamwork"
-                        name="Teamwork"
-                        fill={chartColors.teamwork}
-                        radius={[4, 4, 0, 0]}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </Box>
-              )}
-            </CardContent>
-          </Card>
-        </Grid>
-      </Grid>
-
-      {/* Employee Performance */}
-      <Card
-        elevation={0}
-        sx={{
-          mt: 3,
-          border: "1px solid",
-          borderColor: "divider",
-          borderRadius: 3,
-        }}
-      >
-        <CardContent sx={{ p: 3 }}>
-          <Box
-            sx={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              mb: 2,
-              gap: 2,
-            }}
-          >
-            <Box>
-              <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                Employee Performance
-              </Typography>
-
-              <Typography variant="body2" color="text.secondary">
-                Monthly review completion status
-              </Typography>
-            </Box>
-
-            <Button
-              onClick={() => setActivePage("Monthly Reviews")}
-              variant="outlined"
-              size="small"
-            >
-              Submit Review
-            </Button>
-          </Box>
-
-          <Divider sx={{ mb: 1 }} />
-
-          {dashboard!.employees.map((employee) => {
-            const reviewed = dashboard!.completedEmployeeIds.has(employee.id);
-
-            return (
-              <Box
-                key={employee.id}
-                sx={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  py: 2,
-                  borderBottom: "1px solid",
-                  borderColor: "divider",
-                  gap: 2,
-                }}
-              >
-                <Box
-                  sx={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 2,
-                    minWidth: 0,
-                  }}
-                >
-                  <Avatar
-                    sx={{
-                      bgcolor: "primary.light",
-                      color: "primary.dark",
-                    }}
-                  >
-                    {employee.full_name.charAt(0)}
-                  </Avatar>
-
-                  <Box sx={{ minWidth: 0 }}>
-                    <Typography sx={{ fontWeight: 600 }}>
-                      {employee.full_name}
-                    </Typography>
-
-                    <Typography variant="body2" color="text.secondary">
-                      {employee.email}
-                    </Typography>
-                  </Box>
-                </Box>
-
-                <Typography
-                  variant="body2"
-                  sx={{
-                    fontWeight: 600,
-                    color: reviewed ? "success.main" : "warning.main",
-                  }}
-                >
-                  {reviewed ? "Reviewed" : "Pending"}
-                </Typography>
-              </Box>
-            );
-          })}
-        </CardContent>
-      </Card>
+              {month.label}
+            </MenuItem>
+          ))}
+        </Select>
+      </FormControl>
     </Box>
   );
 
-  // Other dashboard sections
-  const renderContent = () => {
-    if (!dashboard) return null;
+  // --------------------------------------------------
+  // Statistics cards
+  // --------------------------------------------------
 
-    switch (activePage) {
-      case "Monthly Reviews":
-        return (
-          <Box>
-            <Paper
-              elevation={0}
-              sx={{
-                border: "1px solid",
-                borderColor: "divider",
-                borderRadius: 3,
-                mb: 3,
-              }}
-            >
-              <Tabs
-                value={reviewTab}
-                onChange={(_, value) => setReviewTab(value)}
+  const renderStatistics = () => (
+    <Grid container spacing={1.75}>
+      {statistics.map((stat) => (
+        <Grid key={stat.label} size={{ xs: 12, sm: 6, lg: 3 }}>
+          <Card elevation={0} sx={cardSx}>
+            <CardContent sx={{ p: 2.25, "&:last-child": { pb: 2.25 } }}>
+              <Box
                 sx={{
-                  px: 2,
-                  "& .MuiTab-root": {
-                    textTransform: "none",
-                    fontWeight: 600,
-                    minHeight: 56,
-                  },
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 1,
                 }}
               >
-                <Tab label="Submit Review" />
-                <Tab label="Review History" />
-              </Tabs>
-            </Paper>
+                <Box>
+                  <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>
+                    {stat.label}
+                  </Typography>
 
-            {reviewTab === 0 && (
-              <ReviewForm
-                employees={dashboard.employees}
-                reviewedEmployeeIds={[...dashboard.completedEmployeeIds]}
-                managerId={user!.id}
-                onSuccess={handleReviewSuccess}
-              />
-            )}
+                  <Typography
+                    sx={{
+                      mt: 0.5,
+                      fontSize: 26,
+                      lineHeight: 1.3,
+                      fontWeight: 750,
+                      color: COLORS.text,
+                    }}
+                  >
+                    {stat.value}
+                  </Typography>
 
-            {reviewTab === 1 && (
-              <Box>
-                <Typography variant="h5" sx={{ fontWeight: 700, mb: 1 }}>
-                  Review History
-                </Typography>
+                  <Typography
+                    sx={{ mt: 0.25, fontSize: 11.5, color: "text.secondary" }}
+                  >
+                    {stat.description}
+                  </Typography>
+                </Box>
 
-                <Typography
-                  color="text.secondary"
-                  variant="body2"
-                  sx={{ mb: 3 }}
+                <Box
+                  sx={{
+                    width: 42,
+                    height: 42,
+                    borderRadius: "50%",
+                    display: "grid",
+                    placeItems: "center",
+                    color: stat.color,
+                    backgroundColor: stat.background,
+                    flexShrink: 0,
+                  }}
                 >
-                  View submitted employee performance reviews.
-                </Typography>
-
-                <ReviewList
-                  employees={dashboard.employees}
-                  refreshKey={refreshKey}
-                />
+                  {stat.icon}
+                </Box>
               </Box>
-            )}
-          </Box>
-        );
+            </CardContent>
+          </Card>
+        </Grid>
+      ))}
+    </Grid>
+  );
 
-      case "Employees":
-        return (
-          <Card
-            elevation={0}
+  // --------------------------------------------------
+  // AI Highlights
+  // --------------------------------------------------
+
+  const renderAIHighlights = () => (
+    <Card elevation={0} sx={{ ...cardSx, mt: 2 }}>
+      <CardContent sx={{ p: { xs: 1.75, md: 2.5 } }}>
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 1,
+            mb: 1.5,
+          }}
+        >
+          <Box
             sx={{
-              border: "1px solid",
-              borderColor: "divider",
-              borderRadius: 3,
+              display: "flex",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 1.25,
             }}
           >
-            <CardContent sx={{ p: 3 }}>
-              <Typography variant="h6" sx={{ fontWeight: 700, mb: 2 }}>
-                Employee Directory
-              </Typography>
+            <Typography sx={{ fontSize: 18, fontWeight: 750, color: COLORS.text }}>
+              AI highlights
+            </Typography>
 
-              {dashboard.employees.map((employee) => (
+            <Chip
+              icon={<AutoAwesomeOutlinedIcon />}
+              label="AI"
+              size="small"
+              sx={{
+                height: 25,
+                backgroundColor: "#F1ECFC",
+                color: COLORS.purple,
+                fontWeight: 650,
+                "& .MuiChip-icon": { color: COLORS.purple, fontSize: 15 },
+              }}
+            />
+
+            <Typography sx={{ fontSize: 13, color: COLORS.muted }}>
+              {periodLabel}
+            </Typography>
+          </Box>
+
+          <Button
+            size="small"
+            onClick={() => setActivePage("Team Insights")}
+            sx={{
+              textTransform: "none",
+              fontSize: 12.5,
+              color: COLORS.blue,
+            }}
+          >
+            View full report
+          </Button>
+        </Box>
+
+        {insightsLoading ? (
+          <Box
+            sx={{
+              minHeight: 115,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 1.5,
+            }}
+          >
+            <CircularProgress size={20} />
+            <Typography variant="body2" color="text.secondary">
+              Loading saved insights...
+            </Typography>
+          </Box>
+        ) : insightsError ? (
+          <Alert severity="warning" sx={{ fontSize: 12 }}>
+            {insightsError}
+          </Alert>
+        ) : !teamReport && employeeInsights.length === 0 ? (
+          <Box
+            sx={{
+              p: 2,
+              borderRadius: 2,
+              backgroundColor: "#F8F7FC",
+              border: "1px solid #E4DFF3",
+            }}
+          >
+            <Typography sx={{ fontSize: 12.5, color: COLORS.muted }}>
+              No saved AI report is available for this period. Generate a
+              team report from Team Insights to see the highlights here.
+            </Typography>
+          </Box>
+        ) : (
+          <>
+            <Box
+              sx={{
+                p: 2,
+                borderRadius: 2,
+                backgroundColor: "#F8F7FC",
+                border: "1px solid #E4DFF3",
+              }}
+            >
+              <Typography
+                sx={{
+                  fontSize: 13.5,
+                  lineHeight: 1.8,
+                  color: COLORS.text,
+                }}
+              >
+                {teamReport?.team_summary ??
+                  "A team summary is not available for this period yet."}
+              </Typography>
+            </Box>
+
+            <Grid container spacing={1.75} sx={{ mt: 0.1 }}>
+              {/* Top performers */}
+
+              <Grid size={{ xs: 12, md: 6 }}>
                 <Box
-                  key={employee.id}
+                  sx={{
+                    height: "100%",
+                    p: 2,
+                    border: `1px solid ${COLORS.border}`,
+                    borderRadius: 2,
+                  }}
+                >
+                  <Box
+                    sx={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 1,
+                      mb: 1,
+                    }}
+                  >
+                    <Typography sx={{ color: COLORS.completed, fontSize: 15 }}>
+                      ↑
+                    </Typography>
+
+                    <Typography sx={sectionTitleSx}>
+                      Top performers
+                    </Typography>
+                  </Box>
+
+                  <Divider sx={{ mb: 0.5 }} />
+
+                  {topPerformers.length === 0 ? (
+                    <Typography sx={{ py: 1.5, ...subtitleSx }}>
+                      No top performer data available.
+                    </Typography>
+                  ) : (
+                    topPerformers.slice(0, 3).map((person, index) => (
+                      <Box
+                        key={person.employee_id}
+                        sx={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 1,
+                          py: 0.85,
+                          borderBottom: `1px solid ${COLORS.border}`,
+                        }}
+                      >
+                        <Box
+                          sx={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 1.25,
+                            minWidth: 0,
+                          }}
+                        >
+                          <Typography
+                            sx={{ color: COLORS.blue, fontSize: 14 }}
+                          >
+                            {index + 1}
+                          </Typography>
+
+                          <Typography
+                            sx={{
+                              fontSize: 12.5,
+                              color: COLORS.text,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {person.name}
+                          </Typography>
+                        </Box>
+
+                        <Chip
+                          label={person.average.toFixed(1)}
+                          size="small"
+                          sx={{
+                            height: 24,
+                            minWidth: 48,
+                            backgroundColor: "#E8F6F1",
+                            color: COLORS.completed,
+                            fontWeight: 700,
+                            borderRadius: 1.5,
+                          }}
+                        />
+                      </Box>
+                    ))
+                  )}
+
+                  {topPerformers.length > 3 && (
+                    <Typography sx={{ mt: 1, ...subtitleSx }}>
+                      Plus {topPerformers.length - 3} more, each with an AI
+                      reason
+                    </Typography>
+                  )}
+                </Box>
+              </Grid>
+
+              {/* Needs support */}
+
+              <Grid size={{ xs: 12, md: 6 }}>
+                <Box
+                  sx={{
+                    height: "100%",
+                    p: 2,
+                    border: `1px solid ${COLORS.border}`,
+                    borderRadius: 2,
+                  }}
+                >
+                  <Box
+                    sx={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 1,
+                      mb: 1,
+                    }}
+                  >
+                    <Typography sx={{ color: COLORS.pending, fontSize: 15 }}>
+                      !
+                    </Typography>
+
+                    <Typography sx={sectionTitleSx}>
+                      Needs support
+                    </Typography>
+                  </Box>
+
+                  <Divider sx={{ mb: 0.5 }} />
+
+                  {employeesNeedingSupport.length === 0 ? (
+                    <Typography sx={{ py: 1.5, ...subtitleSx }}>
+                      No employees currently flagged for additional support.
+                    </Typography>
+                  ) : (
+                    employeesNeedingSupport
+                      .slice(0, 3)
+                      .map((person, index) => (
+                        <Box
+                          key={person.employee_id}
+                          sx={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 1,
+                            py: 0.85,
+                            borderBottom: `1px solid ${COLORS.border}`,
+                          }}
+                        >
+                          <Box
+                            sx={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 1.25,
+                              minWidth: 0,
+                            }}
+                          >
+                            <Typography
+                              sx={{ color: COLORS.muted, fontSize: 14 }}
+                            >
+                              {index + 1}
+                            </Typography>
+
+                            <Typography
+                              sx={{
+                                fontSize: 12.5,
+                                color: COLORS.text,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {person.name}
+                            </Typography>
+                          </Box>
+
+                          <Chip
+                            label={person.average.toFixed(1)}
+                            size="small"
+                            sx={{
+                              height: 24,
+                              minWidth: 48,
+                              backgroundColor:
+                                person.average < 3
+                                  ? "#FCECEC"
+                                  : "#FBF4E8",
+                              color:
+                                person.average < 3
+                                  ? COLORS.danger
+                                  : "#A87519",
+                              fontWeight: 700,
+                              borderRadius: 1.5,
+                            }}
+                          />
+                        </Box>
+                      ))
+                  )}
+
+                  {employeesNeedingSupport.length > 3 && (
+                    <Typography sx={{ mt: 1, ...subtitleSx }}>
+                      Plus {employeesNeedingSupport.length - 3} more, each
+                      with focus areas
+                    </Typography>
+                  )}
+                </Box>
+              </Grid>
+            </Grid>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+
+  // --------------------------------------------------
+  // Biggest Movers
+  // --------------------------------------------------
+
+  // const renderBiggestMovers = () => (
+  //   <Card elevation={0} sx={cardSx}>
+  //     <CardContent sx={{ p: 2.25 }}>
+  //       <Typography sx={sectionTitleSx}>Biggest movers</Typography>
+
+  //       <Typography sx={{ ...subtitleSx, mb: 1.5 }}>
+  //         First to last month
+  //       </Typography>
+
+  //       {insightsLoading ? (
+  //         <CircularProgress size={18} />
+  //       ) : biggestMovers.length === 0 ? (
+  //         <Typography sx={{ py: 2, ...subtitleSx }}>
+  //           Not enough previous review data to identify performance changes.
+  //         </Typography>
+  //       ) : (
+  //         <Box>
+  //           {biggestMovers.map((person, index) => {
+  //             const change = person.facts.change ?? 0;
+  //             const improved = change > 0;
+
+  //             return (
+  //               <Box
+  //                 key={person.employee_id}
+  //                 sx={{
+  //                   display: "flex",
+  //                   alignItems: "center",
+  //                   justifyContent: "space-between",
+  //                   gap: 1,
+  //                   py: 1,
+  //                   borderBottom:
+  //                     index === 1
+  //                       ? `1px solid ${COLORS.border}`
+  //                       : "none",
+  //                 }}
+  //               >
+  //                 <Typography
+  //                   sx={{
+  //                     fontSize: 12.5,
+  //                     color: COLORS.text,
+  //                     overflow: "hidden",
+  //                     textOverflow: "ellipsis",
+  //                     whiteSpace: "nowrap",
+  //                   }}
+  //                 >
+  //                   {person.employee_name}
+  //                 </Typography>
+
+  //                 <Typography
+  //                   sx={{
+  //                     fontSize: 12.5,
+  //                     fontWeight: 600,
+  //                     color: improved ? COLORS.completed : COLORS.danger,
+  //                     whiteSpace: "nowrap",
+  //                   }}
+  //                 >
+  //                   {improved ? "↑" : "↓"}{" "}
+  //                   {improved ? "+" : ""}
+  //                   {change.toFixed(1)}
+  //                 </Typography>
+  //               </Box>
+  //             );
+  //           })}
+  //         </Box>
+  //       )}
+  //     </CardContent>
+  //   </Card>
+  // );
+
+  // --------------------------------------------------
+  // Team's Weakest Area
+  // --------------------------------------------------
+
+  // const renderWeakestArea = () => (
+  //   <Card elevation={0} sx={cardSx}>
+  //     <CardContent sx={{ p: 2.25 }}>
+  //       <Typography sx={sectionTitleSx}>Team's weakest area</Typography>
+
+  //       <Typography sx={{ ...subtitleSx, mb: 1.5 }}>
+  //         Average score, change vs last period
+  //       </Typography>
+
+  //       {insightsLoading ? (
+  //         <CircularProgress size={18} />
+  //       ) : !dimensionSummary.some((item) => item.hasData) ? (
+  //         <Typography sx={{ py: 2, ...subtitleSx }}>
+  //           Dimension averages will appear when employee review history is
+  //           available.
+  //         </Typography>
+  //       ) : (
+  //         <Box>
+  //           {dimensionSummary.map((dimension) => {
+  //             const isWeakest =
+  //               dimension.key === weakestDimension?.key;
+
+  //             return (
+  //               <Box key={dimension.key} sx={{ mb: 1.4 }}>
+  //                 <Box
+  //                   sx={{
+  //                     display: "flex",
+  //                     justifyContent: "space-between",
+  //                     alignItems: "center",
+  //                     gap: 1,
+  //                   }}
+  //                 >
+  //                   <Typography
+  //                     sx={{
+  //                       fontSize: 12.5,
+  //                       color: isWeakest ? COLORS.danger : COLORS.text,
+  //                       fontWeight: isWeakest ? 650 : 400,
+  //                     }}
+  //                   >
+  //                     {dimension.label}
+  //                   </Typography>
+
+  //                   <Typography
+  //                     sx={{
+  //                       fontSize: 12.5,
+  //                       color: isWeakest ? COLORS.danger : COLORS.text,
+  //                       fontWeight: 500,
+  //                       whiteSpace: "nowrap",
+  //                     }}
+  //                   >
+  //                     {dimension.hasData
+  //                       ? dimension.average.toFixed(1)
+  //                       : "—"}
+  //                     {dimension.change !== null && isWeakest
+  //                       ? `, ${dimension.change > 0 ? "up" : "down"} ${Math.abs(dimension.change).toFixed(1)}`
+  //                       : ""}
+  //                   </Typography>
+  //                 </Box>
+
+  //                 <Box
+  //                   sx={{
+  //                     mt: 0.45,
+  //                     height: 8,
+  //                     borderRadius: 5,
+  //                     backgroundColor: "#EDF0F3",
+  //                     overflow: "hidden",
+  //                   }}
+  //                 >
+  //                   <Box
+  //                     sx={{
+  //                       width: `${Math.max(0, Math.min(100, (dimension.average / 5) * 100))}%`,
+  //                       height: "100%",
+  //                       borderRadius: 5,
+  //                       backgroundColor: dimension.color,
+  //                     }}
+  //                   />
+  //                 </Box>
+  //               </Box>
+  //             );
+  //           })}
+
+  //           {weakestDimension && (
+  //             <Typography
+  //               sx={{
+  //                 mt: 0.5,
+  //                 fontSize: 11.5,
+  //                 lineHeight: 1.6,
+  //                 color: COLORS.muted,
+  //               }}
+  //             >
+  //               Lowest team average: {weakestDimension.label}.
+  //             </Typography>
+  //           )}
+  //         </Box>
+  //       )}
+  //     </CardContent>
+  //   </Card>
+  // );
+
+  // --------------------------------------------------
+  // Comment Themes
+  // --------------------------------------------------
+
+  // const renderCommentThemes = () => (
+  //   <Card elevation={0} sx={cardSx}>
+  //     <CardContent sx={{ p: 2.25 }}>
+  //       <Box
+  //         sx={{
+  //           display: "flex",
+  //           alignItems: "center",
+  //           justifyContent: "space-between",
+  //           gap: 1,
+  //         }}
+  //       >
+  //         <Typography sx={sectionTitleSx}>Comment themes</Typography>
+
+  //         <Chip
+  //           icon={<AutoAwesomeOutlinedIcon />}
+  //           label="AI"
+  //           size="small"
+  //           sx={{
+  //             height: 23,
+  //             backgroundColor: "#F1ECFC",
+  //             color: COLORS.purple,
+  //             fontWeight: 650,
+  //             "& .MuiChip-icon": {
+  //               color: COLORS.purple,
+  //               fontSize: 14,
+  //             },
+  //           }}
+  //         />
+  //       </Box>
+
+  //       <Typography sx={{ ...subtitleSx, mt: 0.35, mb: 2 }}>
+  //         Recurring topics in manager comments
+  //       </Typography>
+
+  //       <Box
+  //         sx={{
+  //           minHeight: 125,
+  //           display: "flex",
+  //           flexDirection: "column",
+  //           justifyContent: "center",
+  //         }}
+  //       >
+  //         <Typography
+  //           sx={{
+  //             fontSize: 12,
+  //             color: COLORS.muted,
+  //             lineHeight: 1.7,
+  //           }}
+  //         >
+  //           Comment themes are not currently returned by the dashboard
+  //           insights service.
+  //         </Typography>
+
+  //         <Typography
+  //           sx={{
+  //             mt: 1,
+  //             fontSize: 11,
+  //             color: COLORS.muted,
+  //           }}
+  //         >
+  //           Requires comment-theme data from the AI report.
+  //         </Typography>
+  //       </Box>
+  //     </CardContent>
+  //   </Card>
+  // );
+
+  // --------------------------------------------------
+  // Review Completion Chart
+  // --------------------------------------------------
+
+  const renderReviewCompletionChart = () => (
+    <Card elevation={0} sx={cardSx}>
+      <CardContent sx={{ p: 2.25 }}>
+        <Typography sx={sectionTitleSx}>Review completion</Typography>
+
+        <Typography sx={subtitleSx}>
+          Review status for the selected period
+        </Typography>
+
+        {totalEmployees === 0 ? (
+          <Box
+            sx={{
+              height: 250,
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            <Typography variant="body2" color="text.secondary">
+              No employees available.
+            </Typography>
+          </Box>
+        ) : (
+          <>
+            <Box sx={{ width: "100%", height: 235, mt: 1 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={reviewChartData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="48%"
+                    innerRadius={62}
+                    outerRadius={88}
+                    paddingAngle={3}
+                    stroke="none"
+                    label={({ name, percent }) =>
+                      `${name} ${((percent ?? 0) * 100).toFixed(0)}%`
+                    }
+                    labelLine={false}
+                  />
+
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: 8,
+                      border: `1px solid ${COLORS.border}`,
+                      fontSize: 11,
+                    }}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+            </Box>
+
+            <Box
+              sx={{
+                display: "flex",
+                justifyContent: "center",
+                flexWrap: "wrap",
+                gap: 2,
+              }}
+            >
+              {reviewChartData.map((item) => (
+                <Box
+                  key={item.name}
                   sx={{
                     display: "flex",
                     alignItems: "center",
-                    gap: 2,
-                    py: 2,
-                    borderBottom: "1px solid",
-                    borderColor: "divider",
+                    gap: 0.75,
                   }}
                 >
-                  <Avatar>{employee.full_name.charAt(0)}</Avatar>
+                  <Box
+                    sx={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: "50%",
+                      backgroundColor: item.fill,
+                    }}
+                  />
 
-                  <Box>
-                    <Typography sx={{ fontWeight: 600 }}>
-                      {employee.full_name}
-                    </Typography>
-
-                    <Typography variant="body2" color="text.secondary">
-                      {employee.email}
-                    </Typography>
-                  </Box>
+                  <Typography sx={subtitleSx}>
+                    {item.name}: {item.value}
+                  </Typography>
                 </Box>
               ))}
-            </CardContent>
-          </Card>
+            </Box>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+
+  // --------------------------------------------------
+  // Performance Trends Chart
+  // --------------------------------------------------
+
+  const renderPerformanceTrendsChart = () => (
+    <Card elevation={0} sx={cardSx}>
+      <CardContent sx={{ p: 2.25 }}>
+        <Typography sx={sectionTitleSx}>Performance trends</Typography>
+
+        <Typography sx={subtitleSx}>
+          Monthly average scores for the selected period
+        </Typography>
+
+        {monthlyTrends.length === 0 ? (
+          <Box
+            sx={{
+              height: 250,
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            <Typography variant="body2" color="text.secondary">
+              No historical review data available yet.
+            </Typography>
+          </Box>
+        ) : (
+          <Box sx={{ width: "100%", height: 260, mt: 1 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={monthlyTrends}
+                margin={{ top: 8, right: 5, left: -22, bottom: 4 }}
+              >
+                <CartesianGrid
+                  stroke="#E9EDF3"
+                  strokeDasharray="3 3"
+                  vertical={false}
+                />
+
+                <XAxis
+                  dataKey="month"
+                  tick={{ fontSize: 10, fill: COLORS.muted }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+
+                <YAxis
+                  domain={[0, 5]}
+                  ticks={[0, 1, 2, 3, 4, 5]}
+                  tick={{ fontSize: 10, fill: COLORS.muted }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+
+                <Tooltip
+                  contentStyle={{
+                    borderRadius: 8,
+                    border: `1px solid ${COLORS.border}`,
+                    fontSize: 11,
+                  }}
+                />
+
+                <Bar
+                  dataKey="outputQuality"
+                  name="Output Quality"
+                  fill={COLORS.blue}
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={22}
+                />
+
+                <Bar
+                  dataKey="attendance"
+                  name="Attendance"
+                  fill={COLORS.teal}
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={22}
+                />
+
+                <Bar
+                  dataKey="teamwork"
+                  name="Teamwork"
+                  fill={COLORS.purple}
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={22}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </Box>
+        )}
+      </CardContent>
+    </Card>
+  );
+
+  // --------------------------------------------------
+  // Dashboard Overview
+  // --------------------------------------------------
+
+  const renderOverview = () => (
+    <Box>
+      {renderStatistics()}
+
+      <Box sx={{ mt: 2 }}>
+        {renderPeriodFilters()}
+      </Box>
+
+      {renderAIHighlights()}
+
+      {/* <Grid container spacing={1.75} sx={{ mt: 0.1 }}>
+        <Grid size={{ xs: 12, md: 4 }}>
+          {renderBiggestMovers()}
+        </Grid>
+
+        <Grid size={{ xs: 12, md: 4 }}>
+          {renderWeakestArea()}
+        </Grid>
+
+        <Grid size={{ xs: 12, md: 4 }}>
+          {renderCommentThemes()}
+        </Grid>
+      </Grid> */}
+
+      <Grid container spacing={1.75} sx={{ mt: 0.1 }}>
+        <Grid size={{ xs: 12, md: 6 }}>
+          {renderReviewCompletionChart()}
+        </Grid>
+
+        <Grid size={{ xs: 12, md: 6 }}>
+          {renderPerformanceTrendsChart()}
+        </Grid>
+      </Grid>
+    </Box>
+  );
+
+  // --------------------------------------------------
+  // Page content
+  // --------------------------------------------------
+
+  const renderContent = () => {
+    switch (activePage) {
+      case "Dashboard Overview":
+        return renderOverview();
+
+      case "Monthly Reviews":
+        return (
+          <ReviewList
+            employees={dashboard?.employees ?? []}
+            managerId={user?.id ?? ""}
+            reviewMonth={getReviewMonth()}
+            refreshKey={refreshKey}
+            years={availableYears}
+            selectedYear={selectedYear}
+            selectedMonth={selectedMonth}
+            onYearChange={setSelectedYear}
+            onMonthChange={setSelectedMonth}
+            onReviewSuccess={handleReviewSuccess}
+          />
         );
 
       case "AI Insights":
-        return (
-          <Card
-            elevation={0}
-            sx={{
-              border: "1px solid",
-              borderColor: "divider",
-              borderRadius: 3,
-            }}
-          >
-            <CardContent sx={{ p: 4 }}>
-              <AutoAwesomeOutlinedIcon
-                color="primary"
-                sx={{ fontSize: 36, mb: 2 }}
-              />
+        return <AIInsights employees={dashboard?.employees ?? []} />;
 
-              <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                AI Performance Insights
-              </Typography>
-
-              <Typography color="text.secondary" sx={{ mt: 1 }}>
-                AI-powered employee performance analysis will appear here once
-                we integrate Gemini.
-              </Typography>
-            </CardContent>
-          </Card>
-        );
+      case "Team Insights":
+        return <TeamInsights />;
 
       default:
-        return renderOverview();
+        return null;
     }
   };
+
+  // --------------------------------------------------
+  // Loading
+  // --------------------------------------------------
 
   if (loading) {
     return (
       <Box
         sx={{
+          minHeight: "100vh",
           display: "flex",
+          alignItems: "center",
           justifyContent: "center",
-          mt: 10,
+          backgroundColor: COLORS.background,
         }}
       >
-        <CircularProgress />
+        <CircularProgress size={28} />
       </Box>
     );
   }
+
+  // --------------------------------------------------
+  // Main layout
+  // --------------------------------------------------
 
   return (
     <Box
       sx={{
         display: "flex",
         minHeight: "100vh",
-        bgcolor: "#F7F8FC",
+        backgroundColor: COLORS.background,
       }}
     >
       {/* Sidebar */}
+
       <Drawer
         variant="permanent"
         sx={{
-          width: drawerWidth,
+          width: DRAWER_WIDTH,
           flexShrink: 0,
           "& .MuiDrawer-paper": {
-            width: drawerWidth,
+            width: DRAWER_WIDTH,
             boxSizing: "border-box",
-            borderRight: "1px solid",
-            borderColor: "divider",
-            bgcolor: "#FFFFFF",
+            borderRight: `1px solid ${COLORS.border}`,
+            backgroundColor: COLORS.navy,
+            color: "#FFFFFF",
           },
         }}
       >
-        <Box sx={{ px: 3, py: 3 }}>
-          <Typography
-            variant="h5"
-            sx={{
-              fontWeight: 800,
-              color: "primary.main",
-            }}
-          >
-            CRYSTAL
+        <Box sx={{ px: 2.5, py: 2.5 }}>
+          <Typography sx={{ fontSize: "1.1rem", fontWeight: 750 }}>
+            CRYSTAL GROUP
           </Typography>
 
-          <Typography variant="caption" color="text.secondary">
+          <Typography
+            sx={{
+              mt: 0.5,
+              fontSize: 10,
+              letterSpacing: 1.3,
+              color: "rgba(255,255,255,0.58)",
+              fontWeight: 600,
+            }}
+          >
             PERFORMANCE TRACKER
           </Typography>
         </Box>
 
-        <Divider />
+        <Divider sx={{ borderColor: "rgba(255,255,255,0.12)" }} />
 
         <Typography
-          variant="overline"
           sx={{
-            px: 3,
-            pt: 3,
-            color: "text.secondary",
+            px: 2.5,
+            pt: 2.5,
+            pb: 1,
+            fontSize: 10,
+            letterSpacing: 1.2,
+            fontWeight: 700,
+            color: "rgba(255,255,255,0.48)",
           }}
         >
           WORKSPACE
         </Typography>
 
-        <List sx={{ px: 1.5, mt: 1 }}>
-          {menuItems.map((item) => (
-            <ListItemButton
-              key={item.label}
-              selected={activePage === item.label}
-              onClick={() => setActivePage(item.label)}
-              sx={{
-                borderRadius: 2,
-                mb: 0.5,
-                py: 1.2,
-                "&.Mui-selected": {
-                  bgcolor: "primary.main",
-                  color: "#FFFFFF",
-                  "&:hover": {
-                    bgcolor: "primary.dark",
-                  },
-                  "& .MuiListItemIcon-root": {
-                    color: "#FFFFFF",
-                  },
-                },
-              }}
-            >
-              <ListItemIcon sx={{ minWidth: 40 }}>{item.icon}</ListItemIcon>
+        <List sx={{ px: 1.25 }}>
+          {menuItems.map((item) => {
+            const selected = activePage === item.label;
 
-              <ListItemText
-                primary={item.label}
-                slotProps={{
-                  primary: {
-                    sx: {
-                      fontSize: 14,
-                      fontWeight: 600,
+            return (
+              <ListItemButton
+                key={item.label}
+                selected={selected}
+                onClick={() => setActivePage(item.label)}
+                sx={{
+                  minHeight: 42,
+                  borderRadius: 2,
+                  mb: 0.5,
+                  color: selected
+                    ? "#FFFFFF"
+                    : "rgba(255,255,255,0.72)",
+                  "&.Mui-selected": {
+                    backgroundColor: "rgba(91,137,245,0.2)",
+                    color: "#FFFFFF",
+                    "&:hover": {
+                      backgroundColor: "rgba(91,137,245,0.26)",
                     },
                   },
+                  "&:hover": {
+                    backgroundColor: "rgba(255,255,255,0.07)",
+                  },
                 }}
-              />
-            </ListItemButton>
-          ))}
+              >
+                <ListItemIcon
+                  sx={{
+                    minWidth: 36,
+                    color: selected
+                      ? "#91B2FF"
+                      : "rgba(255,255,255,0.58)",
+                  }}
+                >
+                  {item.icon}
+                </ListItemIcon>
+
+                <ListItemText
+                  primary={item.label}
+                  slotProps={{
+                    primary: {
+                      sx: {
+                        fontSize: 12.5,
+                        fontWeight: selected ? 700 : 500,
+                      },
+                    },
+                  }}
+                />
+              </ListItemButton>
+            );
+          })}
         </List>
 
         <Box sx={{ flexGrow: 1 }} />
 
-        <Divider />
+        <Divider sx={{ borderColor: "rgba(255,255,255,0.12)" }} />
 
-        <Box sx={{ p: 2 }}>
+        <Box sx={{ p: 1.25 }}>
           <Button
             fullWidth
             color="inherit"
@@ -756,7 +1568,15 @@ const ManagerDashboard = () => {
             onClick={handleLogout}
             sx={{
               justifyContent: "flex-start",
-              py: 1.2,
+              minHeight: 40,
+              px: 1.5,
+              borderRadius: 2,
+              color: "rgba(255,255,255,0.72)",
+              textTransform: "none",
+              fontSize: 12.5,
+              "&:hover": {
+                backgroundColor: "rgba(255,255,255,0.07)",
+              },
             }}
           >
             Logout
@@ -764,52 +1584,68 @@ const ManagerDashboard = () => {
         </Box>
       </Drawer>
 
-      {/* Main Content */}
+      {/* Main content */}
+
       <Box sx={{ flexGrow: 1, minWidth: 0 }}>
         <AppBar
-          position="static"
+          position="sticky"
           elevation={0}
           color="inherit"
           sx={{
-            borderBottom: "1px solid",
-            borderColor: "divider",
+            backgroundColor: "rgba(255,255,255,0.94)",
+            borderBottom: `1px solid ${COLORS.border}`,
+            backdropFilter: "blur(10px)",
           }}
         >
           <Toolbar
             sx={{
               justifyContent: "space-between",
-              minHeight: 72,
+              minHeight: "60px !important",
             }}
           >
             <Box>
-              <Typography variant="h6" sx={{ fontWeight: 700 }}>
+              <Typography
+                sx={{
+                  fontSize: 14,
+                  fontWeight: 700,
+                  color: COLORS.text,
+                }}
+              >
                 {activePage}
               </Typography>
 
-              <Typography variant="caption" color="text.secondary">
+              <Typography sx={{ fontSize: 10.5, color: "text.secondary" }}>
                 Crystal Group / Manager Workspace
               </Typography>
             </Box>
 
-            <Box
-              sx={{
-                display: "flex",
-                alignItems: "center",
-                gap: 1.5,
-              }}
-            >
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
               <Box sx={{ textAlign: "right" }}>
-                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                <Typography
+                  sx={{
+                    fontSize: 12,
+                    fontWeight: 650,
+                    color: COLORS.text,
+                  }}
+                >
                   {user?.full_name}
                 </Typography>
 
-                <Typography variant="caption" color="text.secondary">
+                <Typography sx={{ fontSize: 10.5, color: "text.secondary" }}>
                   Manager
                 </Typography>
               </Box>
 
-              <Avatar sx={{ bgcolor: "primary.main" }}>
-                {user?.full_name.charAt(0)}
+              <Avatar
+                sx={{
+                  width: 32,
+                  height: 32,
+                  fontSize: 13,
+                  fontWeight: 700,
+                  backgroundColor: COLORS.blue,
+                }}
+              >
+                {user?.full_name?.charAt(0).toUpperCase()}
               </Avatar>
             </Box>
           </Toolbar>
@@ -817,23 +1653,13 @@ const ManagerDashboard = () => {
 
         <Box
           sx={{
-            p: { xs: 2, md: 4 },
+            p: { xs: 1.5, md: 2.5 },
             maxWidth: 1500,
             mx: "auto",
           }}
         >
-          <Box sx={{ mb: 3 }}>
-            <Typography variant="h5" sx={{ fontWeight: 700 }}>
-              {activePage === "Overview" ? "Welcome back!" : activePage}
-            </Typography>
-
-            <Typography color="text.secondary" variant="body2" sx={{ mt: 0.5 }}>
-              Manage your team's performance and monthly evaluations.
-            </Typography>
-          </Box>
-
           {error && (
-            <Alert severity="error" sx={{ mb: 3 }}>
+            <Alert severity="error" sx={{ fontSize: 12, mb: 1.5 }}>
               {error}
             </Alert>
           )}
@@ -841,6 +1667,27 @@ const ManagerDashboard = () => {
           {renderContent()}
         </Box>
       </Box>
+
+      {/* Review success notification */}
+
+      <Snackbar
+        open={notificationOpen}
+        autoHideDuration={3500}
+        onClose={() => setNotificationOpen(false)}
+        anchorOrigin={{
+          vertical: "bottom",
+          horizontal: "right",
+        }}
+      >
+        <Alert
+          severity="success"
+          variant="filled"
+          onClose={() => setNotificationOpen(false)}
+          sx={{ fontSize: 12 }}
+        >
+          Performance review submitted successfully.
+        </Alert>
+      </Snackbar>
     </Box>
   );
 };

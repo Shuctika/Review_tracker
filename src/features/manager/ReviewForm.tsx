@@ -4,30 +4,29 @@ import {
   Alert,
   Box,
   Button,
-  MenuItem,
-  Paper,
   Rating,
   TextField,
   Typography,
 } from "@mui/material";
 
 import type { Employee } from "../auth/types";
-import { createReview } from "./reviewService";
+import { createReview } from "../../services/reviewService";
 
 interface ReviewFormProps {
-  employees: Employee[];
-  reviewedEmployeeIds: string[];
+  employee: Employee;
   managerId: string;
+  reviewMonth: string;
   onSuccess: () => void;
+  onCancel: () => void;
 }
 
 const ReviewForm = ({
-  employees,
-  reviewedEmployeeIds,
+  employee,
   managerId,
+  reviewMonth,
   onSuccess,
+  onCancel,
 }: ReviewFormProps) => {
-  const [employeeId, setEmployeeId] = useState("");
   const [outputQuality, setOutputQuality] = useState<number | null>(0);
   const [attendance, setAttendance] = useState<number | null>(0);
   const [teamwork, setTeamwork] = useState<number | null>(0);
@@ -35,19 +34,13 @@ const ReviewForm = ({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const pendingEmployees = employees.filter(
-    (employee) => !reviewedEmployeeIds.includes(employee.id)
+  const monthLabel = new Date(`${reviewMonth}T00:00:00`).toLocaleDateString(
+    "en-IN",
+    {
+      month: "long",
+      year: "numeric",
+    }
   );
-
-  const now = new Date();
-  const reviewMonth = `${now.getFullYear()}-${String(
-    now.getMonth() + 1
-  ).padStart(2, "0")}-01`;
-
-  const monthLabel = now.toLocaleDateString("en-IN", {
-    month: "long",
-    year: "numeric",
-  });
 
   const scores = [
     {
@@ -73,8 +66,8 @@ const ReviewForm = ({
   const handleSubmit = async () => {
     setError("");
 
-    if (!employeeId || !comment.trim()) {
-      setError("Please select an employee and add feedback.");
+    if (!comment.trim()) {
+      setError("Please add manager feedback.");
       return;
     }
 
@@ -87,7 +80,7 @@ const ReviewForm = ({
       setLoading(true);
 
       await createReview({
-        employeeId,
+        employeeId: employee.id,
         managerId,
         reviewMonth,
         outputQuality,
@@ -96,18 +89,10 @@ const ReviewForm = ({
         comment: comment.trim(),
       });
 
-      setEmployeeId("");
-      setOutputQuality(0);
-      setAttendance(0);
-      setTeamwork(0);
-      setComment("");
-
       onSuccess();
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to submit review."
+        err instanceof Error ? err.message : "Unable to submit review."
       );
     } finally {
       setLoading(false);
@@ -115,149 +100,125 @@ const ReviewForm = ({
   };
 
   return (
-    <Paper
-      elevation={0}
-      sx={{
-        p: { xs: 2, sm: 3 },
-        border: "1px solid",
-        borderColor: "divider",
-        borderRadius: 3,
-      }}
-    >
+    <Box>
+      <Box sx={{ mb: 2 }}>
+        <Typography sx={{ fontSize: 15, fontWeight: 700 }}>
+          Monthly Performance Review
+        </Typography>
+
+        <Typography sx={{ mt: 0.25, fontSize: 11.5, color: "text.secondary" }}>
+          Evaluate {employee.full_name} for {monthLabel}.
+        </Typography>
+      </Box>
+
       <Box
         sx={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-start",
-          flexWrap: "wrap",
-          gap: 2,
-          mb: 3,
+          p: 1.5,
+          mb: 2,
+          borderRadius: 2,
+          backgroundColor: "action.hover",
         }}
       >
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 700 }}>
-            Monthly Performance Review
-          </Typography>
-          <Typography color="text.secondary" variant="body2" sx={{ mt: 0.5 }}>
-            Evaluate employee performance for {monthLabel}.
-          </Typography>
-        </Box>
+        <Typography sx={{ fontSize: 12.5, fontWeight: 650 }}>
+          {employee.full_name}
+        </Typography>
+        <Typography sx={{ fontSize: 11, color: "text.secondary" }}>
+          {employee.email}
+        </Typography>
+      </Box>
 
+      {error && (
+        <Alert severity="error" sx={{ mb: 2, fontSize: 12 }}>
+          {error}
+        </Alert>
+      )}
+
+      <Typography sx={{ fontSize: 13, fontWeight: 700, mb: 1.25 }}>
+        Performance Assessment
+      </Typography>
+
+      {scores.map((score) => (
         <Box
+          key={score.label}
           sx={{
-            px: 2,
-            py: 1,
-            bgcolor: "action.hover",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 1,
+            p: 1.5,
+            mb: 1,
+            border: "1px solid",
+            borderColor: "divider",
             borderRadius: 2,
           }}
         >
-          <Typography variant="body2" sx={{ fontWeight: 600 }}>
-            {pendingEmployees.length} Pending
-          </Typography>
-        </Box>
-      </Box>
-
-      {pendingEmployees.length === 0 ? (
-        <Alert severity="success">
-          All employees have completed their performance reviews for{" "}
-          {monthLabel}. You can submit new reviews next month.
-        </Alert>
-      ) : (
-        <>
-          {error && (
-            <Alert severity="error" sx={{ mb: 3 }}>
-              {error}
-            </Alert>
-          )}
-
-          <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
-            <TextField
-              select
-              label="Select Employee"
-              value={employeeId}
-              onChange={(e) => setEmployeeId(e.target.value)}
-              fullWidth
-              helperText="Only employees awaiting their monthly review are shown."
-            >
-              {pendingEmployees.map((employee) => (
-                <MenuItem key={employee.id} value={employee.id}>
-                  {employee.full_name}
-                </MenuItem>
-              ))}
-            </TextField>
-
-            <Box>
-              <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 2 }}>
-                Performance Assessment
-              </Typography>
-
-              {scores.map((score) => (
-                <Box
-                  key={score.label}
-                  sx={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: 2,
-                    p: 2,
-                    mb: 1.5,
-                    border: "1px solid",
-                    borderColor: "divider",
-                    borderRadius: 2,
-                  }}
-                >
-                  <Box>
-                    <Typography sx={{ fontWeight: 600 }}>
-                      {score.label}
-                    </Typography>
-                    <Typography variant="caption" color="text.secondary">
-                      {score.description}
-                    </Typography>
-                  </Box>
-
-                  <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                    <Rating
-                      value={score.value}
-                      precision={1}
-                      onChange={(_, value) => score.setValue(value)}
-                    />
-                    <Typography
-                      variant="body2"
-                      sx={{ fontWeight: 700, minWidth: 32 }}
-                    >
-                      {score.value || 0}/5
-                    </Typography>
-                  </Box>
-                </Box>
-              ))}
-            </Box>
-
-            <TextField
-              label="Manager Feedback"
-              placeholder="Share observations, achievements and areas for improvement..."
-              multiline
-              minRows={4}
-              value={comment}
-              onChange={(e) => setComment(e.target.value)}
-              fullWidth
-            />
-
-            <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
-              <Button
-                variant="contained"
-                size="large"
-                onClick={handleSubmit}
-                disabled={loading}
-                sx={{ px: 4 }}
-              >
-                {loading ? "Submitting..." : "Submit Monthly Review"}
-              </Button>
-            </Box>
+          <Box>
+            <Typography sx={{ fontSize: 12.5, fontWeight: 600 }}>
+              {score.label}
+            </Typography>
+            <Typography sx={{ fontSize: 10.5, color: "text.secondary" }}>
+              {score.description}
+            </Typography>
           </Box>
-        </>
-      )}
-    </Paper>
+
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+            <Rating
+              size="small"
+              value={score.value}
+              precision={1}
+              onChange={(_, value) => score.setValue(value)}
+            />
+            <Typography
+              sx={{ fontSize: 11.5, fontWeight: 700, minWidth: 25 }}
+            >
+              {score.value || 0}/5
+            </Typography>
+          </Box>
+        </Box>
+      ))}
+
+      <TextField
+        label="Manager Feedback"
+        placeholder="Share observations, achievements and areas for improvement..."
+        multiline
+        minRows={3}
+        value={comment}
+        onChange={(event) => setComment(event.target.value)}
+        fullWidth
+        size="small"
+        sx={{ mt: 1 }}
+      />
+
+      <Box
+        sx={{
+          display: "flex",
+          justifyContent: "flex-end",
+          gap: 1,
+          mt: 2,
+        }}
+      >
+        <Button
+          size="small"
+          color="inherit"
+          onClick={onCancel}
+          disabled={loading}
+          sx={{ textTransform: "none", fontSize: 12 }}
+        >
+          Cancel
+        </Button>
+
+        <Button
+          variant="contained"
+          size="small"
+          onClick={handleSubmit}
+          disabled={loading}
+          sx={{ px: 2.5, textTransform: "none", fontSize: 12 }}
+        >
+          {loading ? "Submitting..." : "Submit Review"}
+        </Button>
+      </Box>
+    </Box>
   );
 };
 

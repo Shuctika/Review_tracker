@@ -1,4 +1,3 @@
-
 import { useState } from "react";
 import {
   Alert,
@@ -13,7 +12,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import { validateUser } from "./auth";
-import { getEmployees } from "./employeeService";
+import { getEmployees } from "../employee/employeeService";
 import { saveSession } from "./session";
 
 const LoginPage = () => {

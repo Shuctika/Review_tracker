@@ -1,91 +1,75 @@
+import { getEmployees } from "../employee/employeeService";
+import {
+  getReviewsForPeriod,
+  type ReviewRecord,
+} from "../../services/reviewService";
+import { getDashboardInsights, type DashboardInsights, type ReportPeriod } from "../../services/insightService";
 
-import { supabase } from "../../lib/supabase/client";
-import { getEmployees } from "../auth/employeeService";
+export interface ReviewPeriod {
+  year: string;
+  month: string;
+}
 
-export const getManagerDashboardData = async () => {
-  const employees = await getEmployees();
+const getAverage = (reviews: ReviewRecord[]) => {
+  if (!reviews.length) return 0;
 
-  const employeeList = employees.filter(
-    (employee) => employee.role === "employee"
-  );
-
-  const now = new Date();
-
-  const reviewMonth = [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, "0"),
-    "01",
-  ].join("-");
-
-  const { data: reviews, error } = await supabase
-    .from("performance_reviews")
-    .select(
-      "employee_id, output_quality, attendance, teamwork"
-    )
-    .eq("review_month", reviewMonth);
-
-  if (error) {
-    throw new Error(error.message);
-  }
-
-  const completedEmployeeIds = new Set(
-    (reviews ?? []).map((review) => review.employee_id)
-  );
-
-  const completedReviews = completedEmployeeIds.size;
-
-  const pendingReviews = Math.max(
-    employeeList.length - completedReviews,
-    0
-  );
-
-  const totalScore = (reviews ?? []).reduce(
-    (total, review) =>
-      total +
+  const total = reviews.reduce(
+    (sum, review) =>
+      sum +
       review.output_quality +
       review.attendance +
       review.teamwork,
-    0
+    0,
   );
 
-  const averageScore =
-    reviews && reviews.length > 0
-      ? Number((totalScore / (reviews.length * 3)).toFixed(1))
-      : 0;
+  return Number((total / (reviews.length * 3)).toFixed(1));
+};
+
+export const getManagerDashboardData = async (
+  period: ReviewPeriod,
+) => {
+  const [employees, reviews, currentMonthReviews] = await Promise.all([
+    getEmployees(),
+    getReviewsForPeriod(period.year, period.month),
+    getReviewsForPeriod(
+      String(new Date().getFullYear()),
+      String(new Date().getMonth() + 1).padStart(2, "0"),
+    ),
+  ]);
+
+  const employeeList = employees.filter(
+    (employee) => employee.role === "employee",
+  );
+
+  const completedEmployeeIds = new Set(
+    reviews.map((review) => review.employee_id),
+  );
+
+  const currentMonthReviewedEmployeeIds = new Set(
+    currentMonthReviews.map((review) => review.employee_id),
+  );
+
+  const completedReviews = completedEmployeeIds.size;
+  const pendingReviews = Math.max(
+    employeeList.length - completedReviews,
+    0,
+  );
 
   return {
     employees: employeeList,
     totalEmployees: employeeList.length,
     completedReviews,
     pendingReviews,
-    averageScore,
+    averageScore: getAverage(reviews),
     completedEmployeeIds,
+    currentMonthReviewedEmployeeIds,
   };
 };
 
-
-export const getMonthlyPerformanceTrends = async () => {
-  const now = new Date();
-
-  const startDate = new Date(
-    now.getFullYear(),
-    now.getMonth() - 5,
-    1
-  );
-
-  const formatMonth = (date: Date) =>
-    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-01`;
-
-  const { data, error } = await supabase
-    .from("performance_reviews")
-    .select(
-      "review_month, output_quality, attendance, teamwork"
-    )
-    .gte("review_month", formatMonth(startDate))
-    .lte("review_month", formatMonth(now))
-    .order("review_month", { ascending: true });
-
-  if (error) throw new Error(error.message);
+export const getMonthlyPerformanceTrends = async (
+  period: ReviewPeriod,
+) => {
+  const reviews = await getReviewsForPeriod(period.year, period.month);
 
   const monthlyGroups = new Map<
     string,
@@ -97,7 +81,7 @@ export const getMonthlyPerformanceTrends = async () => {
     }
   >();
 
-  (data ?? []).forEach((review) => {
+  reviews.forEach((review) => {
     const month = review.review_month;
 
     const scores = monthlyGroups.get(month) ?? {
@@ -115,22 +99,52 @@ export const getMonthlyPerformanceTrends = async () => {
     monthlyGroups.set(month, scores);
   });
 
-  return Array.from(monthlyGroups.entries()).map(
-    ([month, scores]) => ({
-      month: new Date(`${month}T00:00:00`).toLocaleDateString(
-        "en-IN",
-        { month: "short", year: "2-digit" }
-      ),
-      outputQuality: Number(
-        (scores.outputQuality / scores.count).toFixed(1)
-      ),
-      attendance: Number(
-        (scores.attendance / scores.count).toFixed(1)
-      ),
-      teamwork: Number(
-        (scores.teamwork / scores.count).toFixed(1)
-      ),
-    })
-  );
+  return Array.from(monthlyGroups.entries()).map(([month, scores]) => ({
+    month: new Date(`${month}T00:00:00`).toLocaleDateString("en-IN", {
+      month: "short",
+      year: "2-digit",
+    }),
+    outputQuality: Number(
+      (scores.outputQuality / scores.count).toFixed(1),
+    ),
+    attendance: Number((scores.attendance / scores.count).toFixed(1)),
+    teamwork: Number((scores.teamwork / scores.count).toFixed(1)),
+  }));
 };
 
+
+export const getManagerDashboardInsights = async (
+  period: ReviewPeriod,
+): Promise<DashboardInsights> => {
+  const reportPeriod: ReportPeriod =
+    period.month === "all" ? "year" : "month";
+
+  const start =
+    reportPeriod === "year"
+      ? `${period.year}-01-01`
+      : `${period.year}-${period.month.padStart(2, "0")}-01`;
+
+  const result = await getDashboardInsights(reportPeriod, start);
+
+  // Keep only the latest insight for each employee.
+  const latestInsights = new Map<
+    string,
+    DashboardInsights["employee_insights"][number]
+  >();
+
+  result.employee_insights.forEach((insight) => {
+    const existing = latestInsights.get(insight.employee_id);
+
+    if (
+      !existing ||
+      insight.insight_month > existing.insight_month
+    ) {
+      latestInsights.set(insight.employee_id, insight);
+    }
+  });
+
+  return {
+    team_report: result.team_report,
+    employee_insights: Array.from(latestInsights.values()),
+  };
+};
